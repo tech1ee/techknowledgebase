@@ -2587,6 +2587,7 @@ Root CA (предустановлен в ОС/браузере) подписыв
 
 | Направление | Куда | Зачем |
 |-------------|------|-------|
+| Применить на практике | [[security-https-tls]] | Конфигурация nginx, security headers, HSTS-выкат, certificate pinning в мобильных приложениях |
 | Следующий шаг | [[network-http-evolution]] | Как TLS интегрируется в HTTP/2 и HTTP/3 |
 | Углубиться | [[network-security-fundamentals]] | Zero Trust, DDoS, firewall на основе TLS |
 | Смежная тема | [[authentication-authorization]] | OAuth и JWT поверх HTTPS |
