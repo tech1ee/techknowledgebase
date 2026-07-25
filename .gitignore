@@ -1,0 +1,86 @@
+# ============================================================
+# WHITELIST .gitignore — ONLY explicitly allowed paths are tracked
+# Everything else is automatically ignored.
+# This prevents accidental commits from iPad/Obsidian sync.
+# ============================================================
+
+# Step 1: Ignore EVERYTHING by default
+/*
+/**
+
+# Step 2: Allow root meta-files
+!.gitignore
+!LICENSE
+!README.md
+
+# Step 3: Allow knowledge base zones (and all their contents)
+!100-foundations/
+!100-foundations/**
+!200-platforms/
+!200-platforms/**
+!300-systems/
+!300-systems/**
+!400-ai-ml/
+!400-ai-ml/**
+!500-craft/
+!500-craft/**
+!800-resources/
+!800-resources/**
+!900-system/
+!900-system/**
+
+# Step 4: Deny dangerous patterns EVERYWHERE (even inside allowed dirs)
+**/.obsidian/
+**/.DS_Store
+**/.claude/
+**/_automation/
+**/000-inbox/
+**/.smart-env/
+**/.trash/
+**/__pycache__/
+**/.idea/
+**/.vscode/
+
+# Step 4b: Deny PRIVATE / PROJECT / PERSONAL shapes anywhere.
+# Rationale: this repo is public and only holds general knowledge for learning.
+# Anything project-specific, work-artifact-shaped, or personal must live in
+# ~/Documents/expertise, ~/Documents/brain or ~/Documents/job-search instead.
+# The whitelist above admits ANY new folder dropped into an allowed zone, so
+# these denies are the actual guard. Keep them generic — never name a private
+# file here, because .gitignore itself is public and would leak the name.
+#
+# NOTE: keep these NARROW. `career/job-search/` and `cs-fundamentals/interview-prep/`
+# are legitimate knowledge sections — do not blanket-deny those words.
+**/_private/
+**/_drafts/
+**/_work/
+**/*-marketing/
+**/*-launch/
+**/*MARKETING*
+**/*LAUNCH_DRAFTS*
+**/*WORK_COMPLETED*
+**/*-audit-report.md
+**/*-final-report.md
+**/*handoff*.md
+**/state.md
+**/brain-state.md
+**/*.local.md
+**/*.private.md
+
+# File patterns to always ignore
+Untitled*
+Untitled *
+*.canvas
+*.base
+*.swp
+*~
+*.pyc
+*.pyo
+*.iml
+*.pem
+*.key
+.env
+.env.*
+credentials.json
+secrets.json
+Thumbs.db

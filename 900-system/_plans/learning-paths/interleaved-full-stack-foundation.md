@@ -1,0 +1,341 @@
+---
+title: "Full-Stack Foundation: чередующийся путь обучения"
+created: 2026-02-14
+modified: 2026-02-14
+type: guide
+tags:
+  - type/guide
+  - navigation
+  - learning-path
+---
+
+# Full-Stack Foundation: чередующийся путь обучения
+
+> Междисциплинарный маршрут для разработчика, который хочет построить крепкий фундамент системного мышления. Шесть доменов чередуются по принципу **interleaved practice** --- мозг формирует более прочные связи, когда переключается между темами.
+
+---
+
+## Как пользоваться
+
+- **Темп:** 2-3 файла в день, ~60-90 минут
+- **Расписание:** 5 дней в неделю, выходные свободны
+- **Review Day:** каждые 4-5 материалов --- день повторения без нового материала
+- **Чекбоксы:** отмечайте `[x]` по мере прохождения
+- **Ветвления:** блоки `> [!tip]` подсказывают, куда углубиться
+
+### Домены и цвета
+
+| Домен | Файлов | Общее время |
+|-------|:------:|:-----------:|
+| Programming | 11 | ~198 мин |
+| Databases | 12 | ~348 мин |
+| Networking | 9 | ~155 мин |
+| Security | 7 | ~126 мин |
+| Operating Systems | 7 | ~185 мин |
+| Cloud | 5 | ~80 мин |
+| **Итого** | **51** | **~1092 мин (~18 ч)** |
+
+---
+
+## Неделя 1 --- Фундамент: код, сети, процессы
+
+> Цель: чистый код, сетевая модель, процессы ОС --- три столпа, на которых стоит всё остальное.
+
+### День 1
+- [ ] [[solid-principles]] --- SOLID, чистый код, принципы проектирования ⏱ 23м
+- [ ] [[network-fundamentals-for-developers]] --- OSI/TCP-IP, инкапсуляция, основы сетей ⏱ 20м
+
+### День 2
+- [ ] [[os-processes-threads]] --- процессы, потоки, fork, контекст переключения ⏱ 45м
+- [ ] [[design-patterns-overview]] --- GoF-паттерны, когда применять какой ⏱ 31м
+
+### День 3
+- [ ] [[network-transport-layer]] --- TCP, UDP, congestion control, handshake ⏱ 20м
+- [ ] [[functional-programming]] --- чистые функции, иммутабельность, ФП-паттерны ⏱ 17м
+
+### День 4
+- [ ] [[os-memory-management]] --- виртуальная память, paging, segmentation ⏱ 30м
+- [ ] [[network-ip-routing]] --- IP-адресация, маршрутизация, CIDR, NAT ⏱ 20м
+
+### День 5 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недели 1
+  - SOLID-принципы: напишите по одному примеру на каждый
+  - Нарисуйте TCP handshake по памяти
+  - Объясните разницу между процессом и потоком
+  - Перечислите 3 creational и 3 structural паттерна
+
+> [!tip] Ветвление: Networking
+> Если сетевая часть далась легко, загляните в [[network-physical-layer]] для понимания L1/L2.
+
+---
+
+## Неделя 2 --- Безопасность, SQL, паттерны
+
+> Цель: первый контакт с безопасностью и базами данных, плюс углубление в программирование.
+
+### День 1
+- [ ] [[security-fundamentals]] --- CIA триада, attack surface, defence in depth ⏱ 34м
+- [ ] [[databases-fundamentals-complete]] --- реляционная модель, нормализация, индексы ⏱ 41м
+
+### День 2
+- [ ] [[concurrency-fundamentals]] --- потоки, race conditions, модели конкурентности ⏱ 17м
+- [ ] [[security-cryptography-fundamentals]] --- симметричное/асимметричное шифрование, хеши ⏱ 7м
+- [ ] [[security-https-tls]] --- TLS handshake, сертификаты, HTTPS ⏱ 6м
+
+### День 3
+- [ ] [[databases-sql-fundamentals]] --- SELECT, JOIN, подзапросы, оконные функции ⏱ 29м
+- [ ] [[network-http-evolution]] --- HTTP/1.1 → HTTP/2 → HTTP/3, QUIC ⏱ 20м
+
+### День 4
+- [ ] [[os-scheduling]] --- алгоритмы планирования, приоритеты, CFS ⏱ 20м
+- [ ] [[error-handling]] --- обработка ошибок, retry, circuit breaker ⏱ 15м
+- [ ] [[network-dns-tls]] --- DNS-резолвинг, TLS в контексте DNS, DoH/DoT ⏱ 15м
+
+### День 5 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недель 1-2
+  - Объясните CIA триаду своими словами
+  - Напишите SQL-запрос с JOIN и оконной функцией
+  - В чём разница между HTTP/2 и HTTP/3?
+  - Нарисуйте TLS handshake
+
+> [!tip] Ветвление: Security
+> Хотите глубже в криптографию? Посмотрите [[authentication-authorization]] для обзора всей цепочки аутентификации.
+
+---
+
+## Неделя 3 --- SQL-движки, синхронизация, тестирование
+
+> Цель: как устроены SQL-базы изнутри, синхронизация в ОС, и стратегии тестирования.
+
+### День 1
+- [ ] [[sql-databases-complete]] --- PostgreSQL, MySQL, SQLite: архитектура, фичи, сравнение ⏱ 36м
+- [ ] [[testing-fundamentals]] --- пирамида тестов, TDD, мокирование ⏱ 15м
+
+### День 2
+- [ ] [[os-synchronization]] --- мьютексы, семафоры, deadlock, producer-consumer ⏱ 25м
+- [ ] [[databases-transactions-acid]] --- ACID, уровни изоляции, MVCC, WAL ⏱ 28м
+
+### День 3
+- [ ] [[auth-sessions-jwt-tokens]] --- сессии, JWT, refresh tokens, безопасное хранение ⏱ 31м
+- [ ] [[refactoring-catalog]] --- техники рефакторинга, code smells, когда рефакторить ⏱ 15м
+
+### День 4
+- [ ] [[network-realtime-protocols]] --- WebSocket, SSE, gRPC streaming, MQTT ⏱ 15м
+- [ ] [[os-file-systems]] --- файловые системы, inode, журналирование, ext4/APFS ⏱ 25м
+
+### День 5 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недели 3
+  - Объясните уровни изоляции транзакций и приведите пример аномалии для каждого
+  - Чем мьютекс отличается от семафора?
+  - Когда JWT лучше сессий? Когда наоборот?
+  - Перечислите 5 code smells из рефакторинга
+
+> [!tip] Ветвление: Databases
+> Для практики SQL загляните в [[database-design-optimization]] --- там задачи на проектирование схем.
+
+---
+
+## Неделя 4 --- NoSQL, модули, ввод-вывод
+
+> Цель: мир за пределами SQL, модульность кода, и как ОС работает с устройствами.
+
+### День 1
+- [ ] [[nosql-databases-complete]] --- документные, KV, колоночные, графовые БД ⏱ 35м
+- [ ] [[build-systems-theory]] --- Gradle, Make, Bazel: DAG зависимостей, инкрементальность ⏱ 15м
+
+### День 2
+- [ ] [[databases-nosql-comparison]] --- SQL vs NoSQL: CAP, выбор БД под задачу ⏱ 29м
+- [ ] [[module-systems]] --- модули в Java, Kotlin, JS: инкапсуляция на уровне пакетов ⏱ 15м
+
+### День 3
+- [ ] [[os-io-devices]] --- I/O, DMA, прерывания, блочные и символьные устройства ⏱ 20м
+- [ ] [[web-security-owasp]] --- OWASP Top 10, XSS, CSRF, injection ⏱ 9м
+- [ ] [[security-secrets-management]] --- управление секретами, Vault, env variables ⏱ 9м
+
+### День 4
+- [ ] [[dependency-resolution]] --- разрешение зависимостей, version conflict, lock-файлы ⏱ 15м
+- [ ] [[network-cloud-modern]] --- облачные сети, VPC, service mesh, load balancing ⏱ 15м
+- [ ] [[network-security-fundamentals]] --- firewalls, IDS/IPS, zero trust ⏱ 15м
+
+### День 5 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недель 3-4
+  - Нарисуйте CAP-треугольник и разместите на нём 5 баз данных
+  - Что такое DAG зависимостей в системах сборки?
+  - OWASP Top 10: перечислите 5 уязвимостей и защиту от каждой
+  - Объясните DMA --- почему это быстрее programmed I/O?
+
+> [!tip] Ветвление: NoSQL
+> Если работаете с мобильными приложениями, загляните в [[mobile-databases-complete]] для обзора SQLite, Realm, Room.
+
+---
+
+## Неделя 5 --- Репликация, типы, виртуализация
+
+> Цель: масштабирование баз данных, системы типов в языках, и виртуализация в ОС.
+
+### День 1
+- [ ] [[databases-replication-sharding]] --- репликация, шардинг, consistent hashing ⏱ 20м
+- [ ] [[type-systems-theory]] --- статическая/динамическая типизация, variance, type inference ⏱ 20м
+
+### День 2
+- [ ] [[os-virtualization]] --- виртуализация, гипервизоры, контейнеры, namespaces ⏱ 20м
+- [ ] [[database-design-optimization]] --- нормализация, денормализация, индексы, explain ⏱ 31м
+
+### День 3
+- [ ] [[threat-modeling]] --- STRIDE, attack trees, моделирование угроз ⏱ 30м
+- [ ] [[network-observability]] --- мониторинг сетей, метрики, трассировка, алерты ⏱ 15м
+
+### День 4
+- [ ] [[database-internals-complete]] --- B-tree, LSM-tree, WAL, buffer pool, query optimizer ⏱ 22м
+- [ ] [[cloud-platforms-essentials]] --- AWS/GCP/Azure: обзор, pricing models, регионы ⏱ 15м
+
+### День 5 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недели 5
+  - В чём разница между горизонтальным и вертикальным шардингом?
+  - Нарисуйте B-tree и объясните, почему это структура для индексов
+  - STRIDE: назовите 6 категорий угроз с примерами
+  - Чем контейнеры отличаются от виртуальных машин?
+
+> [!tip] Ветвление: OS + Cloud
+> Виртуализация → контейнеры → облако: если хотите продолжить эту линию, посмотрите [[docker-for-developers]].
+
+---
+
+## Неделя 6 --- Облачные сервисы и serverless
+
+> Цель: AWS-сервисы, serverless-паттерны, и начало облачных баз данных.
+
+### День 1
+- [ ] [[cloud-aws-core-services]] --- EC2, S3, Lambda, RDS, DynamoDB, IAM ⏱ 20м
+- [ ] [[cloud-serverless-patterns]] --- Lambda, API Gateway, event-driven, cold start ⏱ 15м
+
+### День 2
+- [ ] [[cloud-networking-security]] --- VPC, Security Groups, WAF, CloudFront ⏱ 15м
+- [ ] [[databases-backup-recovery]] --- бэкапы, point-in-time recovery, RTO/RPO ⏱ 17м
+
+### День 3
+- [ ] [[databases-monitoring-security]] --- мониторинг БД, slow queries, аудит, шифрование ⏱ 19м
+- [ ] [[cloud-disaster-recovery]] --- DR-стратегии, failover, multi-region ⏱ 15м
+
+### День 4 --- Review Day
+- [ ] 📝 **Review Day:** повторите ключевые концепции Недель 5-6
+  - Нарисуйте типичную AWS-архитектуру: VPC → ALB → EC2/Lambda → RDS
+  - Что такое RTO и RPO? Приведите примеры для каждого DR-уровня
+  - Назовите 3 способа обнаружить slow query
+  - Как Security Groups отличаются от NACL?
+
+> [!tip] Ветвление: Cloud
+> Если работаете с GCP, параллельно изучите [[cloud-gcp-core-services]].
+
+---
+
+## Неделя 7 --- Облачные БД и финальная интеграция
+
+> Цель: облачные базы данных и интеграция всех знаний в единую картину.
+
+### День 1
+- [ ] [[cloud-databases-complete]] --- RDS, Aurora, DynamoDB, Cloud Spanner, Cosmos DB ⏱ 41м
+
+### День 2 --- Итоговый Review Day
+- [ ] 📝 **Финальный Review: сквозные вопросы**
+  - Проследите путь HTTP-запроса от браузера до базы данных и обратно
+  - Какие уровни OSI задействованы? Где TLS? Где TCP?
+  - Как ОС обрабатывает этот запрос (процесс, потоки, I/O)?
+  - Как база данных выполняет запрос (parser → optimizer → executor → storage)?
+  - Где в этой цепочке могут быть уязвимости (OWASP)?
+  - Как облачная инфраструктура масштабирует каждый компонент?
+
+### День 3 --- Интеграционные задачи
+- [ ] 📝 **Практика: системный дизайн**
+  - Спроектируйте URL shortener: выбор БД, кеширование, масштабирование
+  - Спроектируйте чат-сервис: WebSocket, очереди, хранение сообщений
+  - Для каждого решения обоснуйте выбор технологии из пройденных материалов
+
+> [!tip] Ветвление: System Design
+> Для практики системного дизайна посмотрите [[system-design-android]] --- хотя он Android-ориентирован, паттерны масштабирования универсальны.
+
+---
+
+## Сводная таблица прогресса
+
+### Programming (11 файлов, ~198 мин)
+- [ ] [[solid-principles]] ⏱ 23м
+- [ ] [[design-patterns-overview]] ⏱ 31м
+- [ ] [[functional-programming]] ⏱ 17м
+- [ ] [[concurrency-fundamentals]] ⏱ 17м
+- [ ] [[error-handling]] ⏱ 15м
+- [ ] [[testing-fundamentals]] ⏱ 15м
+- [ ] [[refactoring-catalog]] ⏱ 15м
+- [ ] [[build-systems-theory]] ⏱ 15м
+- [ ] [[module-systems]] ⏱ 15м
+- [ ] [[dependency-resolution]] ⏱ 15м
+- [ ] [[type-systems-theory]] ⏱ 20м
+
+### Databases (12 файлов, ~348 мин)
+- [ ] [[databases-fundamentals-complete]] ⏱ 41м
+- [ ] [[databases-sql-fundamentals]] ⏱ 29м
+- [ ] [[sql-databases-complete]] ⏱ 36м
+- [ ] [[databases-transactions-acid]] ⏱ 28м
+- [ ] [[nosql-databases-complete]] ⏱ 35м
+- [ ] [[databases-nosql-comparison]] ⏱ 29м
+- [ ] [[databases-replication-sharding]] ⏱ 20м
+- [ ] [[database-design-optimization]] ⏱ 31м
+- [ ] [[database-internals-complete]] ⏱ 22м
+- [ ] [[databases-backup-recovery]] ⏱ 17м
+- [ ] [[databases-monitoring-security]] ⏱ 19м
+- [ ] [[cloud-databases-complete]] ⏱ 41м
+
+### Networking (9 файлов, ~155 мин)
+- [ ] [[network-fundamentals-for-developers]] ⏱ 20м
+- [ ] [[network-transport-layer]] ⏱ 20м
+- [ ] [[network-ip-routing]] ⏱ 20м
+- [ ] [[network-http-evolution]] ⏱ 20м
+- [ ] [[network-dns-tls]] ⏱ 15м
+- [ ] [[network-realtime-protocols]] ⏱ 15м
+- [ ] [[network-cloud-modern]] ⏱ 15м
+- [ ] [[network-security-fundamentals]] ⏱ 15м
+- [ ] [[network-observability]] ⏱ 15м
+
+### Security (7 файлов, ~126 мин)
+- [ ] [[security-fundamentals]] ⏱ 34м
+- [ ] [[security-cryptography-fundamentals]] ⏱ 7м
+- [ ] [[security-https-tls]] ⏱ 6м
+- [ ] [[auth-sessions-jwt-tokens]] ⏱ 31м
+- [ ] [[web-security-owasp]] ⏱ 9м
+- [ ] [[security-secrets-management]] ⏱ 9м
+- [ ] [[threat-modeling]] ⏱ 30м
+
+### Operating Systems (7 файлов, ~185 мин)
+- [ ] [[os-processes-threads]] ⏱ 45м
+- [ ] [[os-memory-management]] ⏱ 30м
+- [ ] [[os-scheduling]] ⏱ 20м
+- [ ] [[os-synchronization]] ⏱ 25м
+- [ ] [[os-file-systems]] ⏱ 25м
+- [ ] [[os-io-devices]] ⏱ 20м
+- [ ] [[os-virtualization]] ⏱ 20м
+
+### Cloud (5 файлов, ~80 мин)
+- [ ] [[cloud-platforms-essentials]] ⏱ 15м
+- [ ] [[cloud-aws-core-services]] ⏱ 20м
+- [ ] [[cloud-serverless-patterns]] ⏱ 15м
+- [ ] [[cloud-networking-security]] ⏱ 15м
+- [ ] [[cloud-disaster-recovery]] ⏱ 15м
+
+---
+
+## Принципы чередования
+
+Этот путь построен на **interleaved practice** --- исследованиях когнитивной науки, показывающих, что чередование тем (а не блочное изучение) улучшает:
+
+1. **Дискриминацию** --- мозг учится различать, когда какой инструмент применять
+2. **Перенос знаний** --- связи между доменами формируются естественно (ОС → БД → сети)
+3. **Долговременное запоминание** --- desirable difficulty от переключения контекста
+
+Подробнее о науке за этим подходом:
+- [[desirable-difficulties]] --- почему трудности при обучении полезны
+- [[transfer-of-learning]] --- как знания переносятся между доменами
+- [[how-brain-learns]] --- нейронаука обучения
+
+---
+
+*Общее время: ~18 часов чтения + review-дни. Реалистичный срок: 7 недель при 5 днях/неделю.*
