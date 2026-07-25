@@ -45,14 +45,9 @@ difficulty: 3
 | **Key-Value** | — | 2000-е | Хеш-таблица: key → value |
 | **Графовая** | — | 2000-е | Узлы + рёбра + свойства |
 
-### CAP-теорема (Brewer, 2000)
+### CAP-теорема (Brewer, 2000; Gilbert & Lynch, 2002)
 
-В распределённой системе невозможно одновременно гарантировать все три:
-- **C**onsistency — все узлы видят одни и те же данные
-- **A**vailability — каждый запрос получает ответ
-- **P**artition tolerance — система работает при потере сообщений между узлами
-
-При network partition выбор: **CP** (PostgreSQL, HBase) или **AP** (Cassandra, DynamoDB).
+В распределённой системе при сетевом разделении приходится выбирать между consistency и availability — partition tolerance не опция, а данность. Формальные определения, доказательство и уточнения Brewer (2012) — в [[databases-fundamentals-complete]]; раскладка конкретных СУБД — в [[databases-nosql-comparison]].
 
 > **См. также**: [[databases-sql-fundamentals]] — SQL, [[databases-nosql-comparison]] — NoSQL, [[databases-replication-sharding]] — масштабирование
 
@@ -692,89 +687,23 @@ SELECT * FROM users WHERE phone = '79001234567';
 
 ---
 
-## Быстрая навигация
+## Где что лежит
+
+Каталог зоны, полный список материалов и рекомендованный путь изучения — в [[databases-moc]]. Здесь дальше только ориентировка: ключевые концепции, порядки величин и связи с другими разделами.
 
 | Вопрос | Куда идти |
 |--------|-----------|
-| Как писать эффективные SQL запросы? | [[databases-sql-fundamentals]] |
-| SQL или NoSQL — что выбрать? | [[databases-nosql-comparison]] |
-| Как работают транзакции и блокировки? | [[databases-transactions-acid]] |
-| Как масштабировать БД? | [[databases-replication-sharding]] |
-| Как настроить бэкапы и DR? | [[databases-backup-recovery]] |
-| Как мониторить и защищать БД? | [[databases-monitoring-security]] |
-| Как оптимизировать запросы? | [[database-design-optimization]] |
-
----
-
-## Путь обучения
-
-```
-                    ┌─────────────────────────┐
-                    │   SQL Fundamentals      │
-                    │   (синтаксис, JOIN,     │
-                    │    подзапросы, CTE)     │
-                    └───────────┬─────────────┘
-                                │
-                    ┌───────────▼─────────────┐
-                    │   Design & Optimization │
-                    │   (индексы, EXPLAIN,    │
-                    │    N+1, нормализация)   │
-                    └───────────┬─────────────┘
-                                │
-              ┌─────────────────┼─────────────────┐
-              │                 │                 │
-    ┌─────────▼───────┐ ┌───────▼───────┐ ┌───────▼───────┐
-    │   Transactions  │ │  NoSQL Types  │ │   Security    │
-    │   (ACID, locks, │ │  (документы,  │ │   (RLS, audit,│
-    │   isolation)    │ │   KV, графы)  │ │   encryption) │
-    └─────────┬───────┘ └───────┬───────┘ └───────┬───────┘
-              │                 │                 │
-              └─────────────────┼─────────────────┘
-                                │
-                    ┌───────────▼─────────────┐
-                    │   Scaling & Operations  │
-                    │   (репликация, шардинг, │
-                    │    бэкапы, мониторинг)  │
-                    └─────────────────────────┘
-```
-
----
-
-## Статьи по категориям
-
-### Фундамент
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[databases-sql-fundamentals]] | SQL синтаксис, JOIN, подзапросы, CTE, оконные функции | → optimization |
-| [[database-design-optimization]] | Индексы, EXPLAIN, N+1, нормализация, пагинация | → transactions |
-
-### Типы баз данных
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[databases-nosql-comparison]] | MongoDB, Redis, DynamoDB, Cassandra — когда что | → architecture |
-
-### Надёжность и консистентность
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[databases-transactions-acid]] | ACID, уровни изоляции, deadlocks, оптимистичные блокировки | → distributed |
-| [[databases-backup-recovery]] | PITR, WAL, RTO/RPO, стратегии восстановления | → devops |
-
-### Масштабирование
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[databases-replication-sharding]] | Master-slave, multi-master, шардинг, CAP теорема | → cloud |
-
-### Операции
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[databases-monitoring-security]] | pg_stat_statements, slow queries, RLS, encryption | → security |
-
----
+| Что такое БД, ACID, CAP, нормализация | [[databases-fundamentals-complete]] |
+| Язык SQL: JOIN, подзапросы, CTE, оконные функции | [[databases-sql-fundamentals]] |
+| PostgreSQL / MySQL / SQLite как движки | [[sql-databases-complete]] |
+| Классы NoSQL-хранилищ и их модели данных | [[nosql-databases-complete]] |
+| Выбор конкретной NoSQL-СУБД | [[databases-nosql-comparison]] |
+| Транзакции, изоляция, MVCC | [[databases-transactions-acid]] |
+| Индексы, EXPLAIN, N+1 | [[database-design-optimization]] |
+| Внутренности: B-Tree, WAL, buffer pool | [[database-internals-complete]] |
+| Репликация и шардинг | [[databases-replication-sharding]] |
+| Бэкапы и восстановление | [[databases-backup-recovery]] |
+| Мониторинг и безопасность | [[databases-monitoring-security]] |
 
 ## Ключевые концепции
 
@@ -804,33 +733,9 @@ SELECT * FROM users WHERE phone = '79001234567';
 
 ---
 
-## SQL vs NoSQL: быстрый выбор
+## SQL vs NoSQL: где смотреть выбор
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     ВЫБОР ТИПА БД                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Нужны транзакции и связи? ──────────────────▶ SQL (PostgreSQL) │
-│                                                                 │
-│  Гибкая/меняющаяся схема? ───────────────────▶ Document (Mongo) │
-│                                                                 │
-│  Key-value + кэш + TTL? ─────────────────────▶ Redis            │
-│                                                                 │
-│  Огромные объёмы записи? ────────────────────▶ Cassandra        │
-│                                                                 │
-│  Поиск по связям (граф)? ────────────────────▶ Neo4j            │
-│                                                                 │
-│  Full-text search? ──────────────────────────▶ Elasticsearch    │
-│                                                                 │
-│  Serverless + AWS? ──────────────────────────▶ DynamoDB         │
-│                                                                 │
-│  Не знаешь — начни с ────────────────────────▶ PostgreSQL       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
+Decision tree и сравнительная таблица живут в [[databases-moc]] (быстрый выбор типа) и в [[databases-nosql-comparison]] (выбор конкретной СУБД, polyglot persistence). Дублировать их здесь нет смысла — один вопрос, один ответ.
 
 ## Связи с другими разделами
 
@@ -876,16 +781,6 @@ SELECT * FROM users WHERE phone = '79001234567';
 - [Use The Index, Luke](https://use-the-index-luke.com/) — индексы от А до Я
 - Kleppmann M. (2017). *Designing Data-Intensive Applications*. — библия распределённых систем
 - [High Performance MySQL](https://www.oreilly.com/library/view/high-performance-mysql/9781492080503/) — O'Reilly
-
----
-
-## Статистика раздела
-
-| Метрика | Значение |
-|---------|----------|
-| Всего статей | 8 |
-| Категорий | 5 |
-| Последнее обновление | 2025-12-22 |
 
 ---
 

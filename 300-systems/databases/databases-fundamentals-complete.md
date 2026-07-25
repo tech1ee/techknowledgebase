@@ -19,7 +19,7 @@ difficulty: 3
 
 > **Уровень:** Начинающий → Средний
 > **Время изучения:** 4-6 часов
-> **Связанные материалы:** [[databases-overview]], sql-fundamentals, nosql-overview
+> **Роль в зоне:** базовый файл темы и **единственный дом CAP-теоремы** — остальные материалы зоны ссылаются сюда вместо повторного изложения. Дальше: язык SQL — [[databases-sql-fundamentals]], классы NoSQL — [[nosql-databases-complete]], карта зоны — [[databases-moc]].
 
 ---
 

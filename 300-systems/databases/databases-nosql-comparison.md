@@ -29,6 +29,8 @@ difficulty: 5
 
 > NoSQL — это не "против SQL", а "Not Only SQL". Разные типы баз данных для разных задач. Выбор зависит от паттернов доступа, требований к консистентности и масштабированию.
 
+**Этот файл отвечает на вопрос «что выбрать»:** критерии, сравнительная таблица, CAP-раскладка, polyglot persistence. Справочник по самим движкам — модель данных, команды, индексы, compaction — в [[nosql-databases-complete]]. Теория (ACID/BASE, CAP, eventual consistency) — в [[databases-fundamentals-complete]].
+
 ---
 
 ## Теоретические основы
@@ -752,7 +754,9 @@ difficulty: 5
 
 ---
 
-## CAP теорема: фундамент выбора
+## CAP на практике: к какому углу тяготеет каждая СУБД
+
+Формулировка теоремы, определения Gilbert & Lynch (2002) и уточнения Brewer (2012) разобраны один раз в [[databases-fundamentals-complete]]. Здесь — только прикладной срез: куда попадают конкретные хранилища.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -782,6 +786,8 @@ difficulty: 5
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+Треугольник — удобная мнемоника, но огрублённая. Во-первых, «CA» существует только для одноузловой установки: как только появляется сеть между узлами, partition возможен, и отказаться от P нельзя. Во-вторых, выбор между C и A делается **не навсегда, а на время сетевого разделения** — в нормальном режиме система даёт и то, и другое. В-третьих, у большинства хранилищ это настройка, а не свойство: MongoDB с `writeConcern: majority` и Cassandra с `QUORUM`-чтением/записью ведут себя ближе к CP, а та же Cassandra с `ONE` — к AP.
+
 ---
 
 ## MongoDB: Document Database
@@ -799,60 +805,7 @@ difficulty: 5
 - Много связей между сущностями (joins)
 - Строгие требования к консистентности
 
-### Модель данных
-
-```javascript
-// Document (BSON)
-{
-  "_id": ObjectId("507f1f77bcf86cd799439011"),
-  "name": "John Doe",
-  "email": "john@example.com",
-  "address": {                    // Вложенный документ
-    "street": "123 Main St",
-    "city": "NYC",
-    "zip": "10001"
-  },
-  "orders": [                     // Массив документов
-    { "product": "iPhone", "qty": 1, "price": 999 },
-    { "product": "AirPods", "qty": 2, "price": 249 }
-  ],
-  "tags": ["premium", "verified"] // Массив скаляров
-}
-```
-
-### Основные операции
-
-```javascript
-// ✅ Insert
-db.users.insertOne({
-  name: "Alice",
-  email: "alice@example.com",
-  createdAt: new Date()
-});
-
-// ✅ Find с вложенными полями
-db.users.find({
-  "address.city": "NYC",
-  "orders.price": { $gt: 500 }
-});
-
-// ✅ Aggregation Pipeline
-db.orders.aggregate([
-  { $match: { status: "completed" } },
-  { $group: {
-    _id: "$customerId",
-    total: { $sum: "$amount" },
-    count: { $sum: 1 }
-  }},
-  { $sort: { total: -1 } },
-  { $limit: 10 }
-]);
-
-// ✅ Индексы
-db.users.createIndex({ email: 1 }, { unique: true });
-db.users.createIndex({ "address.city": 1, createdAt: -1 });
-db.products.createIndex({ name: "text", description: "text" }); // Full-text
-```
+> Модель данных, операции и индексы MongoDB подробно разобраны в [[nosql-databases-complete]] (раздел «Document Databases → MongoDB Deep Dive»).
 
 ### MongoDB vs PostgreSQL
 
@@ -884,102 +837,7 @@ db.products.createIndex({ name: "text", description: "text" }); // Full-text
 - Данные больше RAM
 - Сложные запросы
 
-### Структуры данных
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   REDIS DATA STRUCTURES                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  STRING    "user:1:name" → "Alice"                              │
-│            Кэш, счётчики, простые значения                      │
-│                                                                 │
-│  HASH      "user:1" → {name: "Alice", email: "a@b.com"}         │
-│            Объекты, сессии                                      │
-│                                                                 │
-│  LIST      "queue:emails" → ["msg1", "msg2", "msg3"]            │
-│            Очереди (LPUSH/RPOP), последние N элементов          │
-│                                                                 │
-│  SET       "user:1:followers" → {42, 55, 78}                    │
-│            Уникальные значения, пересечения                     │
-│                                                                 │
-│  SORTED SET "leaderboard" → {Alice:1500, Bob:1200, Carol:800}   │
-│            Рейтинги, временные ряды с score                     │
-│                                                                 │
-│  STREAM    "events" → ID → {field: value, ...}                  │
-│            Event sourcing, логи (Redis 5.0+)                    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Основные команды
-
-```bash
-# ✅ Strings
-SET user:1:name "Alice"
-GET user:1:name
-INCR page:views              # Атомарный инкремент
-SETEX session:abc 3600 data  # TTL 1 час
-
-# ✅ Hash
-HSET user:1 name "Alice" email "alice@example.com"
-HGET user:1 name
-HGETALL user:1
-
-# ✅ List (очередь)
-LPUSH queue:tasks "task1"    # Добавить в начало
-RPOP queue:tasks             # Взять с конца (FIFO)
-BRPOP queue:tasks 30         # Блокирующий pop (30 сек timeout)
-
-# ✅ Set
-SADD user:1:tags "premium" "verified"
-SISMEMBER user:1:tags "premium"  # Проверка членства O(1)
-SINTER user:1:friends user:2:friends  # Общие друзья
-
-# ✅ Sorted Set (leaderboard)
-ZADD leaderboard 1500 "Alice" 1200 "Bob"
-ZRANK leaderboard "Alice"    # Позиция (0-indexed)
-ZREVRANGE leaderboard 0 9 WITHSCORES  # Top-10
-
-# ✅ TTL
-EXPIRE key 3600              # Установить TTL
-TTL key                      # Проверить оставшееся время
-```
-
-### Паттерны использования
-
-```python
-# ✅ Cache-Aside Pattern
-def get_user(user_id):
-    # 1. Проверить кэш
-    cached = redis.get(f"user:{user_id}")
-    if cached:
-        return json.loads(cached)
-
-    # 2. Запрос в БД
-    user = db.query("SELECT * FROM users WHERE id = ?", user_id)
-
-    # 3. Сохранить в кэш
-    redis.setex(f"user:{user_id}", 3600, json.dumps(user))
-    return user
-
-# ✅ Rate Limiting (Fixed Window)
-def is_rate_limited(user_id, limit=100, window=60):
-    key = f"ratelimit:{user_id}:{int(time.time() / window)}"
-    current = redis.incr(key)
-    if current == 1:
-        redis.expire(key, window)
-    return current > limit
-
-# ✅ Distributed Lock
-def acquire_lock(lock_name, timeout=10):
-    return redis.set(
-        f"lock:{lock_name}",
-        uuid.uuid4().hex,
-        nx=True,  # Only if not exists
-        ex=timeout
-    )
-```
+> Структуры данных, команды, persistence и паттерны кэширования Redis — в [[nosql-databases-complete]] (раздел «Key-Value Stores → Redis Deep Dive»).
 
 ---
 
@@ -999,70 +857,7 @@ def acquire_lock(lock_name, timeout=10):
 - Малый бюджет (может быть дорого)
 - Vendor lock-in неприемлем
 
-### Модель данных
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   DYNAMODB CONCEPTS                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Table: Orders                                                  │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │ Partition Key (PK) │ Sort Key (SK) │ Attributes...       │  │
-│  ├────────────────────┼───────────────┼─────────────────────┤  │
-│  │ USER#123           │ ORDER#001     │ amount: 99.99       │  │
-│  │ USER#123           │ ORDER#002     │ amount: 149.99      │  │
-│  │ USER#123           │ PROFILE       │ name: "Alice"       │  │
-│  │ USER#456           │ ORDER#001     │ amount: 49.99       │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-│  PK: Определяет партицию (шард)                                │
-│  SK: Сортировка внутри партиции                                │
-│  PK + SK = Primary Key (уникальный)                            │
-│                                                                 │
-│  Single Table Design: Разные типы сущностей в одной таблице   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Access Patterns
-
-```python
-import boto3
-
-dynamodb = boto3.resource('dynamodb')
-table = dynamodb.Table('Orders')
-
-# ✅ Get item by primary key
-response = table.get_item(
-    Key={'PK': 'USER#123', 'SK': 'ORDER#001'}
-)
-
-# ✅ Query all orders for user
-response = table.query(
-    KeyConditionExpression='PK = :pk AND begins_with(SK, :sk)',
-    ExpressionAttributeValues={
-        ':pk': 'USER#123',
-        ':sk': 'ORDER#'
-    }
-)
-
-# ✅ GSI (Global Secondary Index) для других access patterns
-# GSI: GSI1PK = status, GSI1SK = createdAt
-response = table.query(
-    IndexName='GSI1',
-    KeyConditionExpression='GSI1PK = :status',
-    ExpressionAttributeValues={':status': 'PENDING'}
-)
-
-# ✅ Conditional Write (оптимистичная блокировка)
-table.update_item(
-    Key={'PK': 'USER#123', 'SK': 'PROFILE'},
-    UpdateExpression='SET balance = balance - :amount',
-    ConditionExpression='balance >= :amount',
-    ExpressionAttributeValues={':amount': 100}
-)
-```
+> Single-table design, ключи разделения и access patterns DynamoDB — в [[nosql-databases-complete]] (раздел «Key-Value Stores»).
 
 ---
 
@@ -1081,62 +876,7 @@ table.update_item(
 - Сложные транзакции
 - Ad-hoc запросы (нужно знать паттерны заранее)
 
-### Модель данных
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   CASSANDRA CONCEPTS                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Partition Key: sensor_id                                       │
-│  Clustering Key: timestamp DESC                                 │
-│                                                                 │
-│  ┌─────────────┬──────────────────────────────────────────┐    │
-│  │ sensor_id   │ timestamp → value, metadata...           │    │
-│  ├─────────────┼──────────────────────────────────────────┤    │
-│  │ sensor_001  │ 2025-01-01T10:00 → {temp: 25.5}          │    │
-│  │             │ 2025-01-01T09:00 → {temp: 24.8}          │    │
-│  │             │ 2025-01-01T08:00 → {temp: 23.2}          │    │
-│  ├─────────────┼──────────────────────────────────────────┤    │
-│  │ sensor_002  │ 2025-01-01T10:00 → {temp: 30.1}          │    │
-│  │             │ ...                                       │    │
-│  └─────────────┴──────────────────────────────────────────┘    │
-│                                                                 │
-│  Wide Column: Неограниченное количество колонок в строке       │
-│  Partition: Единица распределения и репликации                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### CQL (Cassandra Query Language)
-
-```sql
--- ✅ Create table
-CREATE TABLE sensor_data (
-    sensor_id text,
-    timestamp timestamp,
-    value double,
-    metadata map<text, text>,
-    PRIMARY KEY (sensor_id, timestamp)
-) WITH CLUSTERING ORDER BY (timestamp DESC);
-
--- ✅ Insert (immutable, append-only)
-INSERT INTO sensor_data (sensor_id, timestamp, value)
-VALUES ('sensor_001', '2025-01-01T10:00:00Z', 25.5);
-
--- ✅ Query by partition key + clustering key range
-SELECT * FROM sensor_data
-WHERE sensor_id = 'sensor_001'
-AND timestamp > '2025-01-01T00:00:00Z'
-LIMIT 100;
-
--- ❌ НЕ РАБОТАЕТ без partition key!
--- SELECT * FROM sensor_data WHERE value > 25;  -- Full scan!
-
--- ✅ TTL — автоматическое удаление старых данных
-INSERT INTO sensor_data (sensor_id, timestamp, value)
-VALUES ('sensor_001', now(), 25.5) USING TTL 86400;  -- 1 day
-```
+> Модель данных, CQL и compaction Cassandra — в [[nosql-databases-complete]] (раздел «Wide-Column Stores»).
 
 ---
 
@@ -1214,8 +954,6 @@ Elasticsearch: Поиск (full-text по товарам)
 - [AWS DynamoDB Developer Guide](https://docs.aws.amazon.com/amazondynamodb/)
 - [Apache Cassandra Documentation](https://cassandra.apache.org/doc/latest/)
 - Kleppmann M. (2017). *Designing Data-Intensive Applications*. — Chapters 2-3
-
----
 
 ---
 

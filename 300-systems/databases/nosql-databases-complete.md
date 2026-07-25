@@ -22,6 +22,8 @@ difficulty: 6
 
 > Полное руководство по NoSQL базам данных — Document, Key-Value, Wide-Column, Graph, Time-Series
 
+**Это справочник по устройству хранилищ**: модели данных, движки, операции, стратегии масштабирования. Ответ на вопрос «какую СУБД взять под мою задачу» — в [[databases-nosql-comparison]]; теория ACID/BASE и CAP — в [[databases-fundamentals-complete]].
+
 ---
 
 ## Prerequisites
@@ -72,17 +74,9 @@ difficulty: 6
 
 ## Теоретические основы: формальный базис NoSQL
 
-### CAP Theorem: формальные определения (Gilbert & Lynch, 2002)
+### CAP: что нужно помнить здесь
 
-Каждая NoSQL-система делает выбор в рамках CAP:
-
-| Свойство | Формальное определение | Пример |
-|----------|----------------------|--------|
-| **Consistency** | Каждое чтение возвращает результат последней записи (linearizability) | CP: MongoDB (single-document), HBase |
-| **Availability** | Каждый запрос к не-failed узлу получает ответ | AP: Cassandra, DynamoDB, CouchDB |
-| **Partition Tolerance** | Система продолжает работать при потере сообщений между узлами | Обязательно для distributed systems |
-
-Brewer (2012) уточнил: выбор CP vs AP делается **per-operation**, а не раз и навсегда для всей системы.
+Формальные определения Gilbert & Lynch (2002) и уточнения Brewer (2012) разобраны в [[databases-fundamentals-complete]]; прикладная раскладка «какая СУБД к какому углу тяготеет» — в [[databases-nosql-comparison]]. Для этого файла важно одно следствие: выбор между C и A делается **per-operation** и настраивается уровнями консистентности, поэтому у каждого класса хранилищ ниже смотрим не «CP или AP», а какие гарантии он умеет давать и какой ценой.
 
 ### BASE vs ACID
 
