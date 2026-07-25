@@ -20,10 +20,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 81
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # RxJava и RxAndroid: полный гайд

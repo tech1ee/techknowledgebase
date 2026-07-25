@@ -25,10 +25,6 @@ prerequisites:
   - "[[interview-process-design]]"
 reading_time: 27
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Офферы и переговоры

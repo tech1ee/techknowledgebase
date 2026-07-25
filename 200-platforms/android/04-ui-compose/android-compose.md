@@ -24,10 +24,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 34
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Jetpack Compose: декларативный UI

@@ -20,8 +20,6 @@ prerequisites:
   - "[[jvm-concurrency-overview]]"
 reading_time: 55
 difficulty: 8
-study_status: not_started
-mastery: 0
 ---
 
 # Kotlin Coroutines Internals: как корутины работают внутри

@@ -28,10 +28,6 @@ prerequisites:
   - "[[android-architecture]]"
 reading_time: 100
 difficulty: 9
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # System Server и системные сервисы Android: AMS, WMS, PMS

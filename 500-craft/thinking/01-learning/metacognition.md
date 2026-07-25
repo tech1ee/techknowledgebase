@@ -23,10 +23,6 @@ prerequisites:
   - "[[learning-complex-things]]"
 reading_time: 18
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Метакогниция: думать о том, как ты думаешь

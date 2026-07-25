@@ -18,10 +18,6 @@ related:
   - "[[jvm-module-system]]"
 reading_time: 24
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Class Loader: как JVM загружает классы

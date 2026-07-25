@@ -19,8 +19,6 @@ prerequisites:
   - "[[kotlin-coroutines]]"
 reading_time: 40
 difficulty: 6
-study_status: not_started
-mastery: 0
 ---
 
 # Kotlin Channels: каналы, CSP и select

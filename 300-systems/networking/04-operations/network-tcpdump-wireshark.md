@@ -21,10 +21,6 @@ prerequisites:
   - "[[network-transport-layer]]"
 reading_time: 70
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Network Packet Analysis: tcpdump & Wireshark

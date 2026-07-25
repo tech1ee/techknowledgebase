@@ -24,10 +24,6 @@ cs-foundations:
 status: published
 reading_time: 47
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # KMP Architecture Patterns

@@ -24,10 +24,6 @@ prerequisites:
   - "[[communication-styles]]"
 reading_time: 10
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Saying No: искусство профессионального отказа

@@ -16,10 +16,6 @@ related:
   - "[[programming-overview]]"
 reading_time: 13
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # CS Fundamentals: от нуля до FAANG интервью

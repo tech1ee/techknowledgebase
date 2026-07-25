@@ -31,10 +31,6 @@ cs-foundations:
   - idempotency
 reading_time: 17
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # API Modern Patterns: tRPC, Webhooks, API Gateway, BFF

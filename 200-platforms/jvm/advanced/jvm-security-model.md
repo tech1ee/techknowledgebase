@@ -24,10 +24,6 @@ sources:
   - "https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/SecurityManager.html"
 reading_time: 18
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 prerequisites:
   - "[[jvm-basics-history]]"
   - "[[jvm-class-loader-deep-dive]]"

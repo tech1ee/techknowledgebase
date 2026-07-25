@@ -12,10 +12,6 @@ status: published
 type: moc
 reading_time: 9
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # AI/ML Engineering: Полная карта знаний

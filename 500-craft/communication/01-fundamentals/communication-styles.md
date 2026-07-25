@@ -23,10 +23,6 @@ prerequisites:
   - "[[communication-barriers]]"
 reading_time: 15
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Communication Styles: понимай других, адаптируй себя

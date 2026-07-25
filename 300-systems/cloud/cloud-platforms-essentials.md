@@ -24,10 +24,6 @@ prerequisites:
   - "[[network-fundamentals-for-developers]]"
 reading_time: 23
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Cloud Platforms: от bare metal до serverless

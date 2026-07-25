@@ -23,10 +23,6 @@ prerequisites:
   - "[[databases-nosql-comparison]]"
 reading_time: 20
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Replication & Sharding: масштабирование баз данных

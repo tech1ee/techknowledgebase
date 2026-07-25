@@ -24,10 +24,6 @@ prerequisites:
   - "[[android-permissions-security]]"
 reading_time: 101
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Notifications: система уведомлений Android от канала до пикселя

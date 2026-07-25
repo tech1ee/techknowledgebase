@@ -21,10 +21,6 @@ prerequisites:
   - "[[android-questions]]"
 reading_time: 24
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Android Senior Interview 2026: полный гайд

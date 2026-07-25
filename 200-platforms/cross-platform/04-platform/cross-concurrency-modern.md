@@ -4,10 +4,6 @@ created: 2026-01-11
 modified: 2026-02-13
 reading_time: 68
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 type: comparison
 status: published
 tags:

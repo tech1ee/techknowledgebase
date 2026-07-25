@@ -20,10 +20,6 @@ prerequisites:
   - "[[network-fundamentals-for-developers]]"
 reading_time: 113
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Сотовые сети: от GSM до 5G

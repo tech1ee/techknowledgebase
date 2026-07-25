@@ -27,10 +27,6 @@ prerequisites:
   - "[[android-kernel-extensions]]"
 reading_time: 95
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Загрузка Android: от кнопки питания до Launcher

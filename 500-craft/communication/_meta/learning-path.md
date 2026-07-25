@@ -12,10 +12,6 @@ related:
   - "[[communication-overview]]"
 reading_time: 5
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Communication: Learning Path

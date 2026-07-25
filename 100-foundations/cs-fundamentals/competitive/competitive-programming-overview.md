@@ -15,10 +15,6 @@ related:
   - "[[problem-classification]]"
 reading_time: 16
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Competitive Programming Overview

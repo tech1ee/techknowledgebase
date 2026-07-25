@@ -21,10 +21,6 @@ prerequisites:
   - "[[network-transport-layer]]"
 reading_time: 158
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Облачные сети: VPC, Load Balancing, CDN

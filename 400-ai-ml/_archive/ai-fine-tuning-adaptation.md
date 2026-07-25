@@ -17,10 +17,6 @@ related:
   - "[[ai-evaluation-metrics]]"
 reading_time: 10
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Fine-tuning и адаптация моделей: LoRA, QLoRA, когда и зачем

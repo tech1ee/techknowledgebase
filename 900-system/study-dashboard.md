@@ -1,7 +1,7 @@
 ---
 title: "Study Dashboard: дашборд обучения"
 created: 2026-02-13
-modified: 2026-02-13
+modified: 2026-07-25
 type: reference
 status: published
 tags:
@@ -20,13 +20,18 @@ related:
 > Визуальный дашборд прогресса обучения. Требует плагин **Dataview** для отображения таблиц.
 > Без Dataview файл показывает code blocks с запросами — это нормально.
 
+> [!info] Поля SRS теперь opt-in (2026-07-25)
+> Раньше `study_status: not_started` и `mastery: 0` стояли на **каждом** файле по умолчанию — 604 из 606. Такое поле ничего не сообщает: «не начато» было не фактом, а тем, что поле никто не трогал, а дашборд показывал стену из шума.
+>
+> Теперь поля появляются в файле **только когда ты действительно берёшь его в работу**. Отсутствие поля = не начато. Запросы ниже переписаны под эту семантику: «в работе» считается по наличию поля, а не по его значению.
+
 ---
 
 ## Как пользоваться
 
 1. Установи плагин **Dataview** (Settings → Community Plugins → Browse → Dataview)
 2. Открой этот файл в Obsidian — таблицы отрисуются автоматически
-3. Обновляй `study_status` и `mastery` в frontmatter файлов по мере обучения
+3. Начал изучать файл — **добавь** в его frontmatter `study_status` и `mastery` (их там изначально нет)
 4. Заходи сюда раз в день — видишь прогресс и что повторять
 
 ---
@@ -40,6 +45,7 @@ TABLE WITHOUT ID
   length(filter(rows, (r) => r.study_status = "mastered")) as "Освоено",
   length(filter(rows, (r) => r.study_status = "reviewed")) as "На повторении",
   length(filter(rows, (r) => r.study_status = "reading")) as "Читаю",
+  length(filter(rows, (r) => !r.study_status)) as "Не начато",
   round(length(filter(rows, (r) => r.study_status = "mastered" OR r.study_status = "reviewed")) / length(rows) * 100) + "%" as "Прогресс"
 FROM "100-foundations" OR "200-platforms" OR "300-systems" OR "400-ai-ml" OR "500-craft"
 WHERE type != "moc" AND type != "overview" AND type != "index"
@@ -110,7 +116,7 @@ TABLE WITHOUT ID
   difficulty as "Сложность",
   split(file.folder, "/")[1] as "Область"
 FROM "100-foundations" OR "200-platforms" OR "300-systems" OR "400-ai-ml" OR "500-craft"
-WHERE study_status = "not_started" AND (type = "deep-dive" OR type = "concept")
+WHERE !study_status AND (type = "deep-dive" OR type = "concept")
 SORT difficulty ASC
 LIMIT 20
 ```
@@ -124,7 +130,7 @@ TABLE WITHOUT ID
   mastery as "Уровень Mastery",
   length(rows) as "Файлов"
 FROM "100-foundations" OR "200-platforms" OR "300-systems" OR "400-ai-ml" OR "500-craft"
-WHERE type != "moc" AND type != "overview" AND type != "index"
+WHERE mastery != null AND type != "moc" AND type != "overview" AND type != "index"
 GROUP BY mastery
 SORT mastery DESC
 ```
@@ -147,11 +153,14 @@ SORT mastery DESC
 После изучения файла обнови его frontmatter:
 
 ```yaml
-study_status: reviewed    # было: not_started или reading
+# этих строк в файле изначально НЕТ — добавь их, когда берёшь файл в работу
+study_status: reviewed    # reading | reviewed | mastered
 mastery: 3                # оцени честно (0-5)
-last_reviewed: 2026-02-13 # сегодняшняя дата
-next_review: 2026-02-20   # через неделю (или по графику SRS)
+last_reviewed: 2026-07-25 # сегодняшняя дата
+next_review: 2026-08-01   # по графику SRS ниже
 ```
+
+Закончил с темой и больше не возвращаешься — строки можно удалить: пустое поле и отсутствие поля значат теперь одно и то же, а лишний шум мешает дашборду.
 
 График повторений:
 - Первый раз → следующий день

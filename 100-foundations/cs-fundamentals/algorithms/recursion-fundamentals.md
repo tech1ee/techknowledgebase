@@ -29,10 +29,6 @@ related:
 
 reading_time: 65
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Рекурсия: полное руководство для понимания с нуля

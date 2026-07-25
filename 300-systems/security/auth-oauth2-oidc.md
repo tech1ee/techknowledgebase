@@ -20,10 +20,6 @@ prerequisites:
   - "[[auth-sessions-jwt-tokens]]"
 reading_time: 31
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # OAuth 2.0, OpenID Connect и современные протоколы делегированной авторизации

@@ -24,10 +24,6 @@ prerequisites:
   - "[[android-project-structure]]"
 reading_time: 38
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Compilation Pipeline: от исходников до APK

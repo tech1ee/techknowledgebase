@@ -31,10 +31,6 @@ related:
 
 reading_time: 66
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Trie (Префиксное дерево)

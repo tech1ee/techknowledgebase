@@ -22,10 +22,6 @@ prerequisites:
   - "[[os-processes-threads]]"
 reading_time: 50
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Управление памятью: виртуальная память и paging

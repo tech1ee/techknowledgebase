@@ -26,10 +26,6 @@ prerequisites:
   - "[[android-architecture]]"
 reading_time: 85
 difficulty: 9
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Linux Kernel: что Android добавил к ядру

@@ -20,8 +20,6 @@ prerequisites:
   - "[[android-threading]]"
 reading_time: 50
 difficulty: 6
-study_status: not_started
-mastery: 0
 ---
 
 # Kotlin Coroutines в Android: полный практический гайд

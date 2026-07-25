@@ -26,10 +26,6 @@ related:
   - "[[sliding-window-pattern]]"
 reading_time: 64
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # String Algorithms Advanced

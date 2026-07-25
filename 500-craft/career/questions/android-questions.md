@@ -18,10 +18,6 @@ prerequisites:
   - "[[interview-process]]"
 reading_time: 19
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Android Interview Questions: что спрашивают в 2025

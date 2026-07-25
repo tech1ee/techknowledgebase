@@ -23,10 +23,6 @@ created: 2025-12-02
 modified: 2026-02-13
 reading_time: 21
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 status: published
 related:
   - "[[jvm-instrumentation-agents]]"

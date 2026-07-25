@@ -20,10 +20,6 @@ prerequisites:
   - "[[kubernetes-basics]]"
 reading_time: 12
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Git Workflows: от хаоса к порядку

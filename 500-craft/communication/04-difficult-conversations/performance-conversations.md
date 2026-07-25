@@ -25,10 +25,6 @@ prerequisites:
   - "[[active-listening]]"
 reading_time: 12
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Performance Conversations: говорить о performance без разрушения отношений

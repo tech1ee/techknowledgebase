@@ -21,10 +21,6 @@ prerequisites:
   - "[[learning-complex-things]]"
 reading_time: 64
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Как мозг учится: нейронаука обучения

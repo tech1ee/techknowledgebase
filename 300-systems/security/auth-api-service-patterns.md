@@ -21,10 +21,6 @@ prerequisites:
   - "[[security-https-tls]]"
 reading_time: 28
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Аутентификация API и сервисов: от API keys до Zero Trust

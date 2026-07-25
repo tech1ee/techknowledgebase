@@ -5,10 +5,6 @@ modified: 2026-02-13
 type: overview
 reading_time: 103
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 status: published
 tags:
   - type/overview

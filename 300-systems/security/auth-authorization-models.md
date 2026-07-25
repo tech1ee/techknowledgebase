@@ -18,10 +18,6 @@ prerequisites:
   - "[[authentication-authorization]]"
 reading_time: 31
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Модели авторизации: от ACL до Google Zanzibar

@@ -27,10 +27,6 @@ sources:
   - "https://docs.oracle.com/javase/8/docs/api/javax/annotation/processing/Processor.html"
 reading_time: 35
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 prerequisites:
   - "[[jvm-basics-history]]"
   - "[[jvm-class-loader-deep-dive]]"

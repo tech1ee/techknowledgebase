@@ -18,10 +18,6 @@ prerequisites:
   - "[[resume-strategy]]"
 reading_time: 13
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # AI-Era Job Search: как использовать AI и не быть отсеянным за него

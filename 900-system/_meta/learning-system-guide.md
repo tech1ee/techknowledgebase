@@ -61,7 +61,7 @@ related:
 |------|-------------|--------|
 | `difficulty` | Уровень сложности | beginner, intermediate, advanced |
 | `prerequisites` | Что прочитать перед этим файлом | `"[[jvm-memory-model]]"` |
-| `study_status` | Ваш текущий статус | not_started, reading, reviewed, mastered |
+| `study_status` | Ваш текущий статус; поля нет, пока файл не взят в работу | reading, reviewed, mastered |
 | `mastery` | Уровень владения (0-5) | 3 |
 | `last_reviewed` | Дата последнего повторения | 2026-02-13 |
 

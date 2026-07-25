@@ -23,10 +23,6 @@ related:
   - "[[problem-solving-framework]]"
 reading_time: 36
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Big O Notation: как понять скорость алгоритмов

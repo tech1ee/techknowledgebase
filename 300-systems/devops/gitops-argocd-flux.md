@@ -23,10 +23,6 @@ prerequisites:
   - "[[git-workflows]]"
 reading_time: 14
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # GitOps: ArgoCD, Flux, Declarative Deployments

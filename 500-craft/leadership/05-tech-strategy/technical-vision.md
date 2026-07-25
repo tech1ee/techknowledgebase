@@ -25,10 +25,6 @@ prerequisites:
   - "[[tech-debt-management]]"
 reading_time: 8
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Техническое видение и стратегия

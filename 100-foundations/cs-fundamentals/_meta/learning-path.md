@@ -14,10 +14,6 @@ related:
   - "[[problem-solving-framework]]"
 reading_time: 9
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Путь обучения CS Fundamentals

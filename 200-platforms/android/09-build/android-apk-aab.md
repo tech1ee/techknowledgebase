@@ -21,10 +21,6 @@ prerequisites:
   - "[[android-project-structure]]"
 reading_time: 67
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android APK и AAB: Форматы пакетов и App Distribution

@@ -21,10 +21,6 @@ prerequisites:
   - "[[solid-principles]]"
 reading_time: 20
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Технический долг: $2 триллиона проблем

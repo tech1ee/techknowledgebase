@@ -24,10 +24,6 @@ prerequisites:
   - "[[engineering-metrics]]"
 reading_time: 6
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Планирование бюджета

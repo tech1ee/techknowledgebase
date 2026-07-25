@@ -31,10 +31,6 @@ cs-foundations:
   - code-generation
 reading_time: 21
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # gRPC: high-performance RPC framework

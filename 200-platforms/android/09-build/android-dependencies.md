@@ -20,10 +20,6 @@ prerequisites:
   - "[[android-project-structure]]"
 reading_time: 52
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android Dependencies: Управление зависимостями в Gradle

@@ -32,8 +32,6 @@ prerequisites:
   - "[[kotlin-flow]]"
 reading_time: 45
 difficulty: 7
-study_status: not_started
-mastery: 0
 ---
 
 # MVI на Android: от Redux до Orbit — unidirectional data flow в деталях

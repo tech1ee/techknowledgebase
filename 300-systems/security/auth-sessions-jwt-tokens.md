@@ -20,10 +20,6 @@ prerequisites:
   - "[[security-cryptography-fundamentals]]"
 reading_time: 31
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Sessions, JWT и токены: механизмы аутентификации

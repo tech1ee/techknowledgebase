@@ -24,10 +24,6 @@ prerequisites:
   - "[[android-dependencies]]"
 reading_time: 39
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android Modularization — Under the Hood

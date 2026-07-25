@@ -26,8 +26,6 @@ prerequisites:
   - "[[android-overview]]"
 reading_time: 35
 difficulty: 5
-study_status: not_started
-mastery: 0
 ---
 
 # MVC и MVP на Android: от God Activity к первому разделению ответственности

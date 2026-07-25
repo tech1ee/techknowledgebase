@@ -22,10 +22,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 85
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Executors и ThreadPoolExecutor в Android

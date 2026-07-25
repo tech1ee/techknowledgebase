@@ -22,10 +22,6 @@ prerequisites:
   - "[[attention-crisis]]"
 reading_time: 48
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Flow State: когда работа становится игрой

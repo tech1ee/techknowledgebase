@@ -21,10 +21,6 @@ prerequisites:
   - "[[android-project-structure]]"
 reading_time: 38
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Эволюция систем сборки Android: от Ant до Gradle

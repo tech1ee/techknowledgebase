@@ -18,10 +18,6 @@ related:
   - "[[ai-engineer-roadmap]]"
 reading_time: 10
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Техстек AI Engineer 2025

@@ -26,10 +26,6 @@ prerequisites:
   - "[[android-performance-profiling]]"
 reading_time: 80
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # RecyclerView Internals: кэширование, переработка и производительность

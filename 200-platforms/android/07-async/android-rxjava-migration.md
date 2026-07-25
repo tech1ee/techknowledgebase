@@ -21,8 +21,6 @@ prerequisites:
   - "[[kotlin-flow]]"
 reading_time: 40
 difficulty: 5
-study_status: not_started
-mastery: 0
 ---
 
 # Миграция RxJava → Kotlin Coroutines и Flow

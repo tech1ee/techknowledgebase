@@ -16,10 +16,6 @@ prerequisites:
   - "[[presentation-design]]"
 reading_time: 13
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Technical Storytelling: Нарратив в IT-коммуникации

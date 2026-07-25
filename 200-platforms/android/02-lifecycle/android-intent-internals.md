@@ -30,10 +30,6 @@ prerequisites:
   - "[[android-permissions-security]]"
 reading_time: 116
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Intent: resolution, PendingIntent и Deep Links под капотом

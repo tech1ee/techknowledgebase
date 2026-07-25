@@ -21,10 +21,6 @@ prerequisites:
   - "[[databases-sql-fundamentals]]"
 reading_time: 28
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Transactions & ACID: уровни изоляции, блокировки, deadlocks

@@ -15,10 +15,6 @@ tags:
 modified: 2026-02-13
 reading_time: 24
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 related:
   - "[[ai-ml-overview-v2]]"
   - "[[local-llms-self-hosting]]"

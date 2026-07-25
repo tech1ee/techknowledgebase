@@ -19,10 +19,6 @@ related:
   - "[[network-debugging-basics]]"
 reading_time: 102
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Сетевые основы для разработчиков

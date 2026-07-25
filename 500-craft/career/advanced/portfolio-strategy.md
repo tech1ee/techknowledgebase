@@ -19,10 +19,6 @@ prerequisites:
   - "[[linkedin-optimization]]"
 reading_time: 24
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Portfolio Strategy 2026: доказательство экспертизы

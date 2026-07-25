@@ -18,10 +18,6 @@ related:
   - "[[databases-transactions-acid]]"
 reading_time: 29
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # SQL Fundamentals: от SELECT до оконных функций

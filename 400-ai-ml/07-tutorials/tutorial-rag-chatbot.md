@@ -17,10 +17,6 @@ created: 2025-01-15
 modified: 2026-02-13
 reading_time: 82
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 related:
   - [rag-advanced-techniques]]
   - "[[embeddings-complete-guide]]"

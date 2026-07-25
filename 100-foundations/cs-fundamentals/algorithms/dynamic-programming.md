@@ -39,10 +39,6 @@ related:
 
 reading_time: 86
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Dynamic Programming

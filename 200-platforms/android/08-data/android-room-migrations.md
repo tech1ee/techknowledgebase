@@ -23,10 +23,6 @@ prerequisites:
   - "[[android-data-persistence]]"
 reading_time: 54
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Миграции Room: обновление схемы без потери данных

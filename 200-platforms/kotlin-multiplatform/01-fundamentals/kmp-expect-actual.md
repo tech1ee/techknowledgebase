@@ -19,10 +19,6 @@ cs-foundations:
 status: published
 reading_time: 53
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # expect/actual: мост между платформами

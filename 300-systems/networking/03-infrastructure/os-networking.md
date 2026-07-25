@@ -24,10 +24,6 @@ prerequisites:
   - "[[network-ip-routing]]"
 reading_time: 109
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Сетевой стек ОС: Linux networking, сокеты, netfilter

@@ -20,8 +20,6 @@ prerequisites:
   - "[[android-coroutines-guide]]"
 reading_time: 50
 difficulty: 6
-study_status: not_started
-mastery: 0
 ---
 
 # Kotlin Flow в Android: полный практический гайд

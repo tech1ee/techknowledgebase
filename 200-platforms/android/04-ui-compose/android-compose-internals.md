@@ -22,10 +22,6 @@ prerequisites:
   - "[[android-view-rendering-pipeline]]"
 reading_time: 35
 difficulty: 9
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Jetpack Compose Internals

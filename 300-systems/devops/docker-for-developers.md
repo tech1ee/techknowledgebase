@@ -22,10 +22,6 @@ prerequisites:
   - "[[git-workflows]]"
 reading_time: 16
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Docker для разработчиков: от хаоса к порядку

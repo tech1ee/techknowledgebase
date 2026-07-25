@@ -20,10 +20,6 @@ prerequisites:
   - "[[system-design-android]]"
 reading_time: 20
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # SD Exercise: Chat Application (мессенджер)

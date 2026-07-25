@@ -15,10 +15,6 @@ related:
   - "[[android-architecture-patterns]]"
 reading_time: 10
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android Dependency Injection: Overview & Navigation

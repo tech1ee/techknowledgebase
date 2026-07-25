@@ -22,10 +22,6 @@ prerequisites:
   - "[[how-brain-learns]]"
 reading_time: 51
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Наука мотивации: почему награды не работают

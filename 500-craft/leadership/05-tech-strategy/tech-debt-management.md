@@ -24,10 +24,6 @@ prerequisites:
   - "[[engineering-practices]]"
 reading_time: 10
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Управление техническим долгом

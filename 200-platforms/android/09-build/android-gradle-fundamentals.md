@@ -22,10 +22,6 @@ prerequisites:
   - "[[android-project-structure]]"
 reading_time: 47
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Gradle и Android Gradle Plugin: полное руководство

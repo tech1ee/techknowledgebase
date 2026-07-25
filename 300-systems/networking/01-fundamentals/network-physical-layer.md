@@ -20,10 +20,6 @@ prerequisites:
 status: published
 reading_time: 146
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Физический и канальный уровень: Ethernet, WiFi, MAC

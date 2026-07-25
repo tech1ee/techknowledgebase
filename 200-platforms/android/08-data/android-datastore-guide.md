@@ -24,10 +24,6 @@ prerequisites:
   - "[[kotlin-flow]]"
 reading_time: 60
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # DataStore: современное key-value хранилище для Android

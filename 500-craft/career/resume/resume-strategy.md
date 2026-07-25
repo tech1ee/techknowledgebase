@@ -18,10 +18,6 @@ prerequisites:
   - "[[job-search-strategy]]"
 reading_time: 19
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Resume Strategy 2026: 6 секунд и 95% AI-скрининг

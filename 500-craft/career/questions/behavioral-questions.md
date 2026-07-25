@@ -18,10 +18,6 @@ prerequisites:
   - "[[behavioral-interview]]"
 reading_time: 20
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Behavioral Questions: 50+ вопросов с примерами STAR ответов

@@ -21,10 +21,6 @@ prerequisites:
   - "[[network-fundamentals-for-developers]]"
 reading_time: 135
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Bluetooth: от гарнитур до IoT mesh

@@ -28,10 +28,6 @@ related:
   - "[[divide-and-conquer]]"
 reading_time: 35
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Binary Search: Полное руководство для понимания

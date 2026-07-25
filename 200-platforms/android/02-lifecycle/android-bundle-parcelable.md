@@ -25,10 +25,6 @@ prerequisites:
   - "[[android-navigation]]"
 reading_time: 78
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Bundle и Parcelable: сериализация данных в Android

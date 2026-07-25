@@ -24,10 +24,6 @@ prerequisites:
   - "[[android-process-memory]]"
 reading_time: 91
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Window System: PhoneWindow, DecorView, WindowManager и Surface

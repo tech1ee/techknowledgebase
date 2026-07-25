@@ -20,8 +20,6 @@ prerequisites:
   - "[[kotlin-testing]]"
 reading_time: 45
 difficulty: 6
-study_status: not_started
-mastery: 0
 ---
 
 # Тестирование асинхронного кода в Android

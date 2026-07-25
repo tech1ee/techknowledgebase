@@ -22,10 +22,6 @@ prerequisites:
   - "[[databases-backup-recovery]]"
 reading_time: 11
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Cloud Disaster Recovery: Multi-AZ, Multi-Region, RTO/RPO

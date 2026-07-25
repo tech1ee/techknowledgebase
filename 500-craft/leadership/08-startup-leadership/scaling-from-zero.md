@@ -25,10 +25,6 @@ prerequisites:
   - "[[technical-vision]]"
 reading_time: 15
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Масштабирование с нуля

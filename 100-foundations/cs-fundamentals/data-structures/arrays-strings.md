@@ -24,10 +24,6 @@ related:
 
 reading_time: 82
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Arrays & Strings: фундамент всех алгоритмов

@@ -21,10 +21,6 @@ prerequisites:
   - "[[observability]]"
 reading_time: 13
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Incident Management: On-call, Runbooks, Post-mortems

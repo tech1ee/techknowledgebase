@@ -23,10 +23,6 @@ prerequisites:
   - "[[one-on-one-meetings]]"
 reading_time: 9
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Мотивация команды

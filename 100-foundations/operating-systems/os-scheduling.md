@@ -22,10 +22,6 @@ prerequisites:
   - "[[os-processes-threads]]"
 reading_time: 40
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Планирование процессов: как ОС распределяет CPU

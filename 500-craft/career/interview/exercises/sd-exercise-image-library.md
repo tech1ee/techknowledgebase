@@ -20,10 +20,6 @@ prerequisites:
   - "[[system-design-android]]"
 reading_time: 14
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # SD Exercise: Image Loading Library

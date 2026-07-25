@@ -24,10 +24,6 @@ prerequisites:
   - "[[team-culture]]"
 reading_time: 9
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Динамика команды

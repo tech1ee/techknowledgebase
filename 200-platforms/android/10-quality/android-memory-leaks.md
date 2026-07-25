@@ -26,10 +26,6 @@ prerequisites:
   - "[[android-process-memory]]"
 reading_time: 95
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Memory Leaks в Android: паттерны, обнаружение и предотвращение

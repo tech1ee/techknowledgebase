@@ -24,10 +24,6 @@ prerequisites:
   - "[[cognitive-load-theory]]"
 reading_time: 16
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Deep Work: фокус в мире отвлечений

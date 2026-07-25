@@ -22,10 +22,6 @@ prerequisites:
   - "[[how-brain-learns]]"
 reading_time: 61
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Физическая активность и мозг: двигайся, чтобы думать

@@ -26,10 +26,6 @@ cs-foundations:
 status: published
 reading_time: 23
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Миграция с Flutter на KMP

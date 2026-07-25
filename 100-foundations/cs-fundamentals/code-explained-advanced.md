@@ -18,10 +18,6 @@ prerequisites:
   - "[[recursion-fundamentals]]"
 reading_time: 94
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Продвинутый код с объяснением каждой детали

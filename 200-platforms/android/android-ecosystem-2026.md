@@ -19,10 +19,6 @@ related:
   - "[[android-firebase-platform]]"
 reading_time: 15
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Android Ecosystem Reference 2026

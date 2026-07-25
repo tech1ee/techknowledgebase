@@ -23,10 +23,6 @@ prerequisites:
   - "[[ci-cd-pipelines]]"
 reading_time: 11
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Observability: видеть, что происходит в системе

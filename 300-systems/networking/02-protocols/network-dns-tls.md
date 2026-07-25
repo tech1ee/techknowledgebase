@@ -22,10 +22,6 @@ prerequisites:
 status: published
 reading_time: 156
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # DNS и TLS: как интернет находит адреса и защищает данные

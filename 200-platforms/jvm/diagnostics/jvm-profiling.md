@@ -24,10 +24,6 @@ related:
   - "[[jvm-production-debugging]]"
 reading_time: 23
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # JVM Profiling: как найти bottleneck

@@ -16,10 +16,6 @@ prerequisites:
   - "[[cloud-platforms-essentials]]"
 reading_time: 41
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Cloud Databases: Complete Guide

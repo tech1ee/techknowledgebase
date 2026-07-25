@@ -23,10 +23,6 @@ prerequisites:
   - "[[microservices-vs-monolith]]"
 reading_time: 55
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Performance: от 3s до 300ms

@@ -23,10 +23,6 @@ prerequisites:
   - "[[databases-transactions-acid]]"
 reading_time: 19
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Database Monitoring & Security: pg_stat, RLS, encryption

@@ -19,10 +19,6 @@ prerequisites:
   - "[[android-overview]]"
 reading_time: 18
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Карта Jetpack (AndroidX) библиотек

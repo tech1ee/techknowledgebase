@@ -15,10 +15,6 @@ prerequisites:
   - "[[databases-sql-fundamentals]]"
 reading_time: 24
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Mobile Databases: Complete Guide

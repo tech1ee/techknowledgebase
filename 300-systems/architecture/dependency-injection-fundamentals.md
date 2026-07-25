@@ -26,10 +26,6 @@ related:
   - "[[android-dependency-injection]]"
 reading_time: 40
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Dependency Injection: фундаментальные концепции

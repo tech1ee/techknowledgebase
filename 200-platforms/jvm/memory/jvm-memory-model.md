@@ -26,10 +26,6 @@ related:
   - "[[microservices-vs-monolith]]"
 reading_time: 38
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # JVM Memory Model: где живут объекты

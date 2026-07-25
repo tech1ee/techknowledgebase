@@ -15,10 +15,6 @@ prerequisites:
   - "[[communication-barriers]]"
 reading_time: 15
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Cultural Dimensions: Hofstede и Lewis Model

@@ -30,10 +30,6 @@ prerequisites:
   - "[[jvm-basics-history]]"
 reading_time: 105
 difficulty: 9
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # ART Runtime: от DEX-байткода до машинного кода

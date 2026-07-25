@@ -14,10 +14,6 @@ created: 2025-01-15
 modified: 2026-02-13
 reading_time: 52
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 sources:
   - nvidia.com
   - vllm.ai

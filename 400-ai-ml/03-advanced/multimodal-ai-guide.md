@@ -8,10 +8,6 @@ tags:
   - level/intermediate
 reading_time: 46
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 related:
   - "[[llm-fundamentals]]"
   - "[[embeddings-complete-guide]]"

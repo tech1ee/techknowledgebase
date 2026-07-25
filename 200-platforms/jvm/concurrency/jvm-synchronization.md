@@ -23,10 +23,6 @@ related:
   - "[[jvm-executors-futures]]"
 reading_time: 26
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # JVM Synchronization: синхронизация потоков

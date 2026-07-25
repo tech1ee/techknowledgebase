@@ -34,8 +34,6 @@ prerequisites:
   - "[[android-viewmodel-internals]]"
 reading_time: 40
 difficulty: 6
-study_status: not_started
-mastery: 0
 ---
 
 # MVVM на Android: от LiveData к Compose --- все вариации паттерна

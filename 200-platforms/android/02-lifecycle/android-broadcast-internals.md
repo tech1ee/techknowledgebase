@@ -26,10 +26,6 @@ prerequisites:
   - "[[android-permissions-security]]"
 reading_time: 107
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Broadcast Internals: механизм рассылки событий в Android

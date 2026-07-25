@@ -31,8 +31,6 @@ prerequisites:
   - "[[solid-principles]]"
 reading_time: 45
 difficulty: 7
-study_status: not_started
-mastery: 0
 ---
 
 # Clean Architecture на Android: слои, Use Cases и Dependency Rule

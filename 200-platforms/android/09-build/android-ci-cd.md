@@ -22,10 +22,6 @@ prerequisites:
   - "[[android-apk-aab]]"
 reading_time: 36
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android CI/CD: от локального билда до Play Store

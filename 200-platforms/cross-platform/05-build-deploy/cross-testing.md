@@ -12,10 +12,6 @@ tags:
   - level/intermediate
 reading_time: 33
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 prerequisites:
   - "[[cross-platform-overview]]"
   - "[[cross-architecture]]"

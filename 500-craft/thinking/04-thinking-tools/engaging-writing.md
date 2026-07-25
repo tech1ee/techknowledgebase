@@ -22,10 +22,6 @@ prerequisites:
   - "[[cognitive-load-theory]]"
 reading_time: 29
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Писать так, чтобы читали: контент в эпоху СДВГ

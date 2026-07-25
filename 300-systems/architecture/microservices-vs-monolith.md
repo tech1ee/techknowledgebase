@@ -24,10 +24,6 @@ prerequisites:
   - "[[jvm-memory-model]]"
 reading_time: 20
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Микросервисы vs Монолит: когда что выбирать

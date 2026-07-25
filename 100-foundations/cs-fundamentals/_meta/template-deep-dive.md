@@ -13,10 +13,6 @@ related:
   - "[[learning-path]]"
 reading_time: 7
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Шаблон обучающего материала (Deep-Dive)

@@ -18,10 +18,6 @@ related:
   - "[[jvm-basics-history]]"
 reading_time: 18
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Виртуальная машина: что это и зачем

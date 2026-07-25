@@ -5,10 +5,6 @@ modified: 2026-02-13
 type: deep-dive
 reading_time: 22
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 status: published
 difficulty: beginner
 target-role: [em, director, tech-lead]

@@ -25,10 +25,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 41
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Архитектура Android: от Linux до приложения

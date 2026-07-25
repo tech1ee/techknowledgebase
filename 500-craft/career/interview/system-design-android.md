@@ -18,10 +18,6 @@ prerequisites:
   - "[[architecture-questions]]"
 reading_time: 14
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Mobile System Design: не код, а архитектурное мышление

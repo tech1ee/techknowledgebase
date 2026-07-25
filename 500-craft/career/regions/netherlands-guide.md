@@ -17,10 +17,6 @@ prerequisites:
   - "[[android-job-market-2025]]"
 reading_time: 10
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Нидерланды: быстрая виза, 30% tax-free, и Amsterdam tech scene

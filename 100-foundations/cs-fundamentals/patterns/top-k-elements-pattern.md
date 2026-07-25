@@ -29,10 +29,6 @@ related:
   - "[[hash-tables]]"
 reading_time: 52
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Top K Elements Pattern

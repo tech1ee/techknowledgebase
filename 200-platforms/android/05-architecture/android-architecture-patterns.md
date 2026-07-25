@@ -31,8 +31,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 25
 difficulty: 5
-study_status: not_started
-mastery: 0
 ---
 
 # Архитектурные паттерны Android: обзор и сравнение

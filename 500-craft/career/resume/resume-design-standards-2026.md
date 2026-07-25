@@ -16,10 +16,6 @@ prerequisites:
   - "[[resume-strategy]]"
 reading_time: 10
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Resume Design Standards 2026: Pixel-Perfect Guidelines

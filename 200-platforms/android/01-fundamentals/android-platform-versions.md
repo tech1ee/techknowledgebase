@@ -17,10 +17,6 @@ related:
 prerequisites: []
 reading_time: 15
 difficulty: 3
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Версии Android: API levels и feature matrix

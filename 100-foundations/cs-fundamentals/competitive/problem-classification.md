@@ -17,10 +17,6 @@ prerequisites:
   - "[[arrays-strings]]"
 reading_time: 29
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Problem Classification

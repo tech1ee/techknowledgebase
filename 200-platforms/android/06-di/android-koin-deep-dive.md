@@ -21,10 +21,6 @@ prerequisites:
   - "[[android-activity-lifecycle]]"
 reading_time: 33
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Koin Deep-dive: Kotlin-native DI для Android и KMP

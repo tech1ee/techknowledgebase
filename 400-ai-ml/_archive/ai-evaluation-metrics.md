@@ -18,10 +18,6 @@ related:
   - "[[rag-and-prompt-engineering]]"
 reading_time: 12
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # AI Evaluation: метрики качества LLM систем

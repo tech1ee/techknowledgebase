@@ -14,10 +14,6 @@ related:
   - "[[recursion-fundamentals]]"
 reading_time: 64
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Код с объяснением каждой детали (с нуля)

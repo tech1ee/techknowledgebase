@@ -15,10 +15,6 @@ prerequisites:
   - "[[security-fundamentals]]"
 reading_time: 33
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Mobile App Protection: Защита приложений от атак

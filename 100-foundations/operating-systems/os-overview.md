@@ -22,10 +22,6 @@ related:
   - "[[os-virtualization]]"
 reading_time: 30
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Операционные системы: карта раздела

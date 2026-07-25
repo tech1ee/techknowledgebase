@@ -19,10 +19,6 @@ related:
   - "[[android-fragment-lifecycle]]"
 reading_time: 22
 difficulty: 4
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Эволюция навигации в Android

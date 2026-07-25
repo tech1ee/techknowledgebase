@@ -5,10 +5,6 @@ modified: 2026-02-13
 type: deep-dive
 reading_time: 58
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 status: published
 tags:
   - topic/ios

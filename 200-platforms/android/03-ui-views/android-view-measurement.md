@@ -20,10 +20,6 @@ prerequisites:
   - "[[android-custom-view-fundamentals]]"
 reading_time: 37
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # View Measurement: onMeasure и MeasureSpec

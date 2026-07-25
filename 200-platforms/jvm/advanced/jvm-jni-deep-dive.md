@@ -23,10 +23,6 @@ created: 2025-11-25
 modified: 2026-02-13
 reading_time: 20
 difficulty: 8
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 status: published
 related:
   - "[[ffi-foreign-function-interface]]"

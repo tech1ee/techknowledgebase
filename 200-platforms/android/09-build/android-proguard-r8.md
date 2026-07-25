@@ -23,10 +23,6 @@ prerequisites:
   - "[[android-apk-aab]]"
 reading_time: 55
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 ## Терминология

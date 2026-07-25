@@ -22,10 +22,6 @@ prerequisites:
   - "[[cloud-platforms-essentials]]"
 reading_time: 14
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # AWS Core Services: EC2, RDS, Lambda, S3, IAM

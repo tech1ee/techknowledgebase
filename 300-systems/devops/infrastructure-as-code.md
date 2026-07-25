@@ -22,10 +22,6 @@ prerequisites:
   - "[[ci-cd-pipelines]]"
 reading_time: 13
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Infrastructure as Code: Terraform и декларативный подход

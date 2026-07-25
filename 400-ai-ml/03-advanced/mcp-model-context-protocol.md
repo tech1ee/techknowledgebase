@@ -4,10 +4,6 @@ created: 2025-12-24
 modified: 2026-02-13
 reading_time: 86
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 type: guide
 topics:
   - MCP

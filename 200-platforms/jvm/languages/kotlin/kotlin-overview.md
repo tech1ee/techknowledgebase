@@ -10,10 +10,6 @@ tags:
   - level/beginner
 reading_time: 5
 difficulty: 2
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Kotlin: Карта раздела

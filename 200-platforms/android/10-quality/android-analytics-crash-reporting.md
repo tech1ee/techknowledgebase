@@ -19,10 +19,6 @@ prerequisites:
   - "[[android-overview]]"
 reading_time: 20
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Аналитика и крэш-репортинг в Android

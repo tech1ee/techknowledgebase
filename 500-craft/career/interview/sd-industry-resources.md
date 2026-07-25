@@ -20,10 +20,6 @@ prerequisites:
   - "[[system-design-android]]"
 reading_time: 8
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Mobile System Design: Engineering Blog Posts

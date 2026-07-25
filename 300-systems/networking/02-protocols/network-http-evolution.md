@@ -23,10 +23,6 @@ prerequisites:
   - "[[network-dns-tls]]"
 reading_time: 116
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Эволюция HTTP: от 1.0 до QUIC

@@ -17,10 +17,6 @@ prerequisites:
   - "[[interview-process]]"
 reading_time: 17
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Coding Challenges: 12 паттернов, которые покрывают 87% задач

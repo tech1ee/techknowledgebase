@@ -22,10 +22,6 @@ prerequisites:
   - "[[android-architecture-patterns]]"
 reading_time: 51
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android State Management: StateFlow, SharedFlow, Channel и Compose State

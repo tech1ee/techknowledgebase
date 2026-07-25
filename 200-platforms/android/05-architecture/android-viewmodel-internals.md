@@ -23,10 +23,6 @@ prerequisites:
   - "[[android-state-management]]"
 reading_time: 51
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # Android ViewModel Internals: Как ViewModel переживает Configuration Change

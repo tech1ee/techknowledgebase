@@ -15,10 +15,6 @@ related:
   - "[[salary-benchmarks]]"
 reading_time: 10
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Android Job Market 2025: что происходит на самом деле

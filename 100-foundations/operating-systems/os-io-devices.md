@@ -24,10 +24,6 @@ prerequisites:
   - "[[os-memory-management]]"
 reading_time: 40
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Ввод/Вывод и Устройства

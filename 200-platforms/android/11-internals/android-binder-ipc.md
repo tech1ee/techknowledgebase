@@ -32,10 +32,6 @@ prerequisites:
   - "[[os-memory-management]]"
 reading_time: 110
 difficulty: 9
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Binder IPC: межпроцессная коммуникация Android под капотом

@@ -28,10 +28,6 @@ sources:
   - Modern Java in Action by Raoul-Gabriel Urma (2018)
 reading_time: 44
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 prerequisites:
   - "[[jvm-basics-history]]"
   - "[[jvm-virtual-machine-concept]]"

@@ -21,10 +21,6 @@ prerequisites:
   - "[[android-questions]]"
 reading_time: 16
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Technical Interview: 4-6 раундов глубокой проверки

@@ -22,10 +22,6 @@ related:
   - "[[java-modern-features]]"
 reading_time: 22
 difficulty: 6
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # JVM Executors & Futures: управление потоками

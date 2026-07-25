@@ -19,10 +19,6 @@ related:
   - "[[jvm-benchmarking-jmh]]"
 reading_time: 25
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # JIT Compiler: как JVM ускоряет код

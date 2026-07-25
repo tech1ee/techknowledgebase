@@ -20,10 +20,6 @@ prerequisites:
   - "[[behavioral-interview]]"
 reading_time: 19
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Salary Negotiation: $2M+ разницы за карьеру

@@ -21,10 +21,6 @@ prerequisites:
   - "[[os-processes-threads]]"
 reading_time: 10
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # Android System Internals: карта глубокого погружения

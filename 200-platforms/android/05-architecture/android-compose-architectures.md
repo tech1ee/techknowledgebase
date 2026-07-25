@@ -35,8 +35,6 @@ prerequisites:
   - "[[android-mvvm-deep-dive]]"
 reading_time: 40
 difficulty: 8
-study_status: not_started
-mastery: 0
 ---
 
 # Compose-Native архитектуры: Circuit, Decompose и Molecule

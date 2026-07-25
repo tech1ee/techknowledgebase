@@ -27,10 +27,6 @@ prerequisites:
   - "[[android-view-rendering-pipeline]]"
 reading_time: 104
 difficulty: 7
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review: 
 ---
 
 # App Startup & Performance — от Zygote до первого кадра

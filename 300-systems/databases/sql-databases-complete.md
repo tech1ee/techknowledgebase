@@ -16,10 +16,6 @@ prerequisites:
   - "[[databases-transactions-acid]]"
 reading_time: 36
 difficulty: 5
-study_status: not_started
-mastery: 0
-last_reviewed:
-next_review:
 ---
 
 # SQL Базы данных: PostgreSQL, MySQL, SQLite — Полный гайд
