@@ -1806,6 +1806,7 @@ Netflix доказал работоспособность resilience patterns ч
 
 ## Связи
 
+- [[resilience-patterns]] — реализация этих же паттернов на Kotlin: корутины, Ktor, OkHttp, Resilience4j, offline-first на Room
 - [[architecture-overview]] — обзор архитектуры
 - [[architecture-distributed-systems]] — распределённые системы
 - [[architecture-rate-limiting]] — rate limiting (защита callee)

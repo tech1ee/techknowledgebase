@@ -1,65 +1,34 @@
 ---
-title: "Resilience Patterns: устойчивость к сбоям"
+title: "Resilience patterns на Kotlin: корутины, Ktor, Resilience4j"
 created: 2026-02-19
-modified: 2026-02-19
-type: concept
+modified: 2026-07-25
+type: guide
+status: published
+difficulty: 6
 tags:
   - topic/programming
   - topic/resilience
   - topic/kotlin
+  - type/guide
 related:
   - "[[error-handling]]"
   - "[[kotlin-coroutines]]"
   - "[[android-networking]]"
   - "[[android-repository-pattern]]"
+prerequisites:
+  - "[[architecture-resilience-patterns]]"
+  - "[[kotlin-coroutines]]"
 ---
 
-# Resilience Patterns: устойчивость к сбоям
+# Resilience patterns на Kotlin: корутины, Ktor, Resilience4j
 
-Сеть ненадёжна. Сервисы падают. Базы данных тормозят под нагрузкой. В распределённых системах вопрос не «упадёт ли что-нибудь?», а «что делать, когда упадёт?». Один упавший микросервис может каскадом положить всю систему — если не встроить защиту.
+Сеть ненадёжна. Сервисы падают. Базы данных тормозят под нагрузкой. В распределённых системах вопрос не «упадёт ли что-нибудь?», а «что делать, когда упадёт?».
 
-Resilience patterns — набор проверенных паттернов, которые превращают хрупкую систему в антихрупкую: она не просто выживает при сбоях, а **деградирует gracefully** — снижает функциональность вместо полного отказа.
+Эта заметка — **реализация** шести паттернов устойчивости средствами Kotlin: корутины, `Semaphore`, `withTimeout`, Flow, Ktor, OkHttp, Resilience4j, Room. Теория — почему паттерны устроены именно так, как выбирать пороги, чем Bulkhead отличается от rate limiting, decision tree и chaos engineering — разобрана один раз в [[architecture-resilience-patterns]] и здесь не повторяется.
 
----
-
-## Теоретические основы
-
-> **Resilience (устойчивость)** — способность системы продолжать функционировать при наличии сбоев, деградируя gracefully вместо полного отказа. Формализована через паттерны Michael Nygard «Release It!» (2007, 2018).
-
-### Фундаментальные законы
-
-| Закон | Формулировка | Следствие |
-|-------|-------------|----------|
-| **Fallacies of Distributed Computing** (Deutsch, 1994) | Сеть ненадёжна, латентность ненулевая, пропускная способность конечна | Каждый внешний вызов может сбоить |
-| **Murphy's Law** | Всё, что может сломаться — сломается | Проектировать для сбоя, не для успеха |
-| **Cascade failure** | Один сбоивший компонент перегружает остальные | Isolation и Circuit Breaker обязательны |
-
-### Формальная модель Circuit Breaker
-
-Circuit Breaker — конечный автомат с тремя состояниями:
-
-```
-Closed ──(N failures)──▸ Open ──(timeout)──▸ Half-Open
-  ↑                                              │
-  └────────────(success)──────────────────────────┘
-  └────────────(failure)──▸ Open
-```
-
-- **Closed**: все запросы проходят, считаются ошибки
-- **Open**: все запросы отклоняются немедленно (fast fail)
-- **Half-Open**: пропускается один пробный запрос
-
-### Retry с Exponential Backoff
-
-Формула: `delay = base × 2^attempt + random_jitter`
-
-Без jitter: все клиенты повторяют одновременно → **thundering herd**. С jitter: повторы распределяются во времени.
-
-> **См. также**: [[error-handling]] — обработка ошибок, [[architecture-rate-limiting]] — защита от перегрузки, [[event-driven-architecture]] — асинхронная коммуникация как resilience
+> **См. также**: [[error-handling]] — обработка ошибок в Kotlin, [[architecture-rate-limiting]] — защита от перегрузки на уровне системы, [[event-driven-architecture]] — асинхронная коммуникация как resilience
 
 ---
-
-
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -86,34 +55,7 @@ Closed ──(N failures)──▸ Open ──(timeout)──▸ Half-Open
 
 ## Circuit Breaker
 
-Электрический автомат-предохранитель: если ток (ошибки) превышает порог — цепь размыкается, ток (запросы) перестаёт течь. Через время пробуем включить обратно.
-
-### Три состояния
-
-```
-         Успех          Порог ошибок          Таймаут
-           │             достигнут             истёк
-           │                │                   │
-     ┌─────▼─────┐   ┌─────▼─────┐   ┌─────────▼────────┐
-     │           │   │           │   │                   │
-     │  CLOSED   │──►│   OPEN    │──►│    HALF-OPEN      │
-     │ (норма)   │   │ (отказ)   │   │ (пробный запрос)  │
-     │           │◄──│           │   │                   │
-     └───────────┘   └───────────┘   └─────────┬─────────┘
-           ▲                                     │
-           │            Пробный запрос           │
-           │               успешен               │
-           └─────────────────────────────────────┘
-                     Пробный запрос
-                       неуспешен
-                    ┌────────────────┐
-                    │ → обратно OPEN │
-                    └────────────────┘
-```
-
-- **CLOSED** — все запросы проходят. Счётчик ошибок ведётся. Если ошибок >= порога → OPEN.
-- **OPEN** — все запросы **сразу** получают fallback. Без обращения к сервису. Через `recoveryTimeout` → HALF-OPEN.
-- **HALF-OPEN** — пропускается **один** пробный запрос. Успех → CLOSED. Ошибка → обратно OPEN.
+Конечный автомат Closed → Open → Half-Open (разбор состояний, порогов и аналогия с автоматом в щитке — в [[architecture-resilience-patterns]]). Ниже — как он выглядит на корутинах.
 
 ### Реализация на Kotlin с корутинами
 
@@ -192,16 +134,6 @@ class CircuitBreakerOpenException(name: String) :
     RuntimeException("Circuit breaker '$name' is OPEN")
 ```
 
-### Когда использовать
-
-| Сценарий | Circuit Breaker нужен? |
-|----------|----------------------|
-| Вызов внешнего API | Да |
-| Подключение к БД | Да |
-| Чтение локального файла | Нет |
-| Вызов in-process функции | Нет |
-| Межсервисные gRPC-вызовы | Да |
-
 > [!info] Kotlin-нюанс
 > В реальных проектах используйте библиотеки: **Resilience4j** с Kotlin-расширениями (`circuitBreaker.executeSuspendFunction { }`) или **Arrow** (`CircuitBreaker`). Самописная реализация — для понимания принципа.
 
@@ -209,7 +141,7 @@ class CircuitBreakerOpenException(name: String) :
 
 ## Retry с Exponential Backoff
 
-Retry — повторная попытка при transient-ошибках. Без backoff — это DDoS самого себя.
+Retry — повторная попытка при transient-ошибках. Без backoff — это DDoS самого себя; формула `delay = base × factor^attempt` и виды jitter разобраны в [[architecture-resilience-patterns]].
 
 ### Простой retry
 
@@ -311,18 +243,6 @@ val response = retryWithBackoff(
     logger.info { "Запрос к API (попытка ${attempt + 1})" }
     apiClient.fetchData(endpoint)
 }
-```
-
-### Почему нужен Jitter
-
-```
-БЕЗ jitter (thundering herd):            С jitter (распределённые запросы):
-
-  Сервис упал в T=0                       Сервис упал в T=0
-  T=1s: ████████ 100 клиентов             T=0.5-1.5s: ██░░██░██░░█
-  T=2s: ████████ 100 клиентов             T=1.0-3.0s: █░██░░█░██░░
-  T=4s: ████████ 100 клиентов             T=2.0-6.0s: ░█░░██░█░░██
-  → Сервис не успевает восстановиться     → Нагрузка распределена
 ```
 
 > [!warning] Когда НЕ retry
@@ -590,30 +510,7 @@ suspend fun complexOperation() = coroutineScope {
 
 ## Rate Limiter
 
-Ограничение количества запросов за единицу времени. Защита от перегрузки downstream-сервиса.
-
-### Token Bucket
-
-```
-┌────────────────────────────────────────────────┐
-│              TOKEN BUCKET                       │
-├────────────────────────────────────────────────┤
-│                                                 │
-│  Ведро вмещает N токенов (capacity = 10)       │
-│  Каждые T мс добавляется 1 токен (refill)      │
-│                                                 │
-│  Запрос приходит:                               │
-│  ├── Есть токен → забрать, пропустить          │
-│  └── Нет токена → отклонить / подождать        │
-│                                                 │
-│  ┌──────────────────────────────────────┐      │
-│  │ [●][●][●][●][●][○][○][○][○][○]     │      │
-│  │  5 токенов доступно из 10            │      │
-│  │  refill: 1 токен каждые 100ms        │      │
-│  └──────────────────────────────────────┘      │
-│                                                 │
-└────────────────────────────────────────────────┘
-```
+Ограничение количества запросов за единицу времени. Алгоритмы (token bucket, leaky bucket, sliding window) и их сравнение — в [[architecture-rate-limiting]]; здесь token bucket на корутинах.
 
 ### Реализация на Kotlin
 
@@ -678,13 +575,7 @@ suspend fun callApi(endpoint: String): Response =
 
 ## Комбинирование паттернов
 
-В реальных системах паттерны комбинируются в пайплайн:
-
-```
-Request → [Rate Limiter] → [Retry + Backoff] → [Circuit Breaker] → [Timeout] → Service
-                                                                         │
-                                                                    [Fallback]
-```
+Порядок слоёв — `Rate Limiter → Retry → Circuit Breaker → Timeout → Service`, fallback снаружи; почему retry обязан быть **внутри** circuit breaker, разобрано в [[architecture-resilience-patterns]]. Kotlin-сборка этого пайплайна:
 
 ### Обобщённая resilient-функция
 
@@ -739,18 +630,6 @@ suspend fun processPayment(amount: BigDecimal): PaymentResult =
     ) {
         paymentGateway.charge(amount)
     }
-```
-
-### Порядок имеет значение
-
-```
-✅ ПРАВИЛЬНО: Retry ВНУТРИ Circuit Breaker
-   CB следит за общим числом ошибок. 3 retry-попытки = 3 ошибки для CB.
-   После порога — CB размыкается, retry не происходят.
-
-❌ НЕПРАВИЛЬНО: Retry СНАРУЖИ Circuit Breaker
-   CB открыт → retry всё равно стучится → получает CircuitBreakerOpenException
-   → retry пробует снова → опять CircuitBreakerOpenException → бессмысленно
 ```
 
 ---
@@ -1086,6 +965,7 @@ Single source of truth — локальная БД (Room). UI подписан �
 
 | Направление | Куда | Зачем |
 |-------------|------|-------|
+| Теория паттернов | [[architecture-resilience-patterns]] | Зачем каждый паттерн, как выбирать пороги, decision tree, chaos engineering |
 | Основа | [[error-handling]] | Обработка ошибок: exceptions, Result, sealed errors |
 | Углубиться | [[kotlin-coroutines]] | Structured concurrency, SupervisorJob, Flow |
 | Практика | [[android-networking]] | Retrofit, Ktor client, OkHttp в реальных проектах |
@@ -1096,14 +976,8 @@ Single source of truth — локальная БД (Room). UI подписан �
 
 ## Источники
 
-### Теоретические основы
-- **Nygard M. (2007/2018). Release It! Pragmatic Bookshelf.** — формализация resilience patterns: Circuit Breaker, Bulkhead, Steady State, Fail Fast
-- **Hanmer R. (2007). Patterns for Fault Tolerant Software. Wiley.** — академическая основа fault tolerance паттернов
-- **Deutsch P. (1994). The Eight Fallacies of Distributed Computing.** — 8 ложных предположений о сети, мотивация для resilience
+Первоисточники паттернов (Nygard, Hanmer, Deutsch) перечислены в [[architecture-resilience-patterns]] — здесь только Kotlin-инструментарий.
 
-### Практические руководства
-- Nygard M. — *Release It! Design and Deploy Production-Ready Software* (2nd ed., Pragmatic Bookshelf, 2018) — Circuit Breaker, Bulkhead, Steady State и другие паттерны стабильности
-- Hanmer R. — *Patterns for Fault Tolerant Software* (Wiley, 2007) — академическая база resilience patterns
 - [Resilience4j Documentation: Kotlin](https://resilience4j.readme.io/docs/getting-started-4) — Kotlin-расширения для CircuitBreaker, Retry, TimeLimiter
 - [Arrow: Circuit Breaker](https://arrow-kt.io/learn/resilience/circuitbreaker/) — функциональная реализация CB в Arrow
 - [Ktor: Retrying Failed Requests](https://ktor.io/docs/client-request-retry.html) — HttpRequestRetry plugin
