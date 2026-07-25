@@ -91,11 +91,12 @@ Property wrappers в Swift (SE-0258, 2019) формализуют паттерн
 
 | Wrapper | Ownership | Lifecycle | Аналог в React |
 |---------|-----------|-----------|----------------|
-| `@State` | View владеет | Привязан к view identity | `useState()` |
+| `@State` | View владеет | Привязан к view identity | `useState()` / `useRef()` |
 | `@Binding` | Не владеет, ссылается | Зависит от source | Props с callback |
-| `@StateObject` | View владеет, class | Привязан к view identity | `useRef()` + `useState()` |
-| `@ObservedObject` | Не владеет, class | Зависит от parent | Props (object) |
-| `@EnvironmentObject` | Глобальный, class | App-level | React Context |
+| `@Bindable` | Не владеет, class | Зависит от source | Props (object) + setters |
+| `@Environment` | Глобальный | App-level | React Context |
+
+С iOS 17 роль «обёртки для class-модели» ушла из отдельных wrapper-ов в макрос `@Observable`: владение выражается через `@State`, передача — обычным свойством, DI — через `@Environment`. Legacy-триада `@StateObject` / `@ObservedObject` / `@EnvironmentObject` разобрана ниже.
 
 ### Связь с CS-фундаментом
 
@@ -200,14 +201,15 @@ var content: some View {
 ┌─────────────────────────────────────────────────────────┐
 │  ParentView                                             │
 │  ┌──────────────────────────────────────┐              │
-│  │ @StateObject var store = AppStore()  │ ← Source of Truth
+│  │ @State var store = AppStore()        │ ← Source of Truth
+│  │ (AppStore помечен @Observable)       │
 │  └──────────────────────────────────────┘              │
 │                     │                                   │
 │         ┌───────────┼───────────┐                      │
 │         ▼                       ▼                       │
 │  ┌─────────────┐         ┌─────────────┐              │
 │  │ ChildView A │         │ ChildView B │              │
-│  │ @ObservedO. │         │ @ObservedO. │              │
+│  │ let store   │         │ let store   │              │
 │  └─────────────┘         └─────────────┘              │
 │         │                       │                       │
 │         └───────────┬───────────┘                      │
@@ -219,9 +221,9 @@ var content: some View {
 └─────────────────────────────────────────────────────────┘
 
 Направление потока данных:
-  ──► @ObservedObject: наблюдает за изменениями
-  ──► @Environment: получает из окружения
-  ◄── @Binding: двусторонняя связь
+  ──► обычное свойство: @Observable отслеживается само, обёртка не нужна
+  ──► @Environment(Тип.self): получает из окружения
+  ◄── @Binding / @Bindable: двусторонняя связь
 ```
 
 ### State Management Pattern (Паттерн управления состоянием)
@@ -234,14 +236,14 @@ var content: some View {
 │  └───┬────┘  └───┬────┘  └───┬────┘               │
 │      │           │           │                      │
 │      └───────────┼───────────┘                      │
-│                  │ @ObservedObject / @StateObject    │
+│                  │ @State (владелец) / let (получатель)│
 ├──────────────────┼──────────────────────────────────┤
 │  State Layer     ▼                                   │
 │  ┌──────────────────────────────┐                  │
-│  │ ObservableObject (ViewModel) │                  │
-│  │  @Published var items        │                  │
+│  │ @Observable class ViewModel  │                  │
+│  │  var items                   │                  │
 │  └────────┬─────────────────────┘                  │
-│           │ objectWillChange.send()                 │
+│           │ отслеживание по свойствам, а не по объекту│
 ├───────────┼──────────────────────────────────────────┤
 │  Data     ▼                                          │
 │  ┌──────────────┐  ┌──────────────┐               │
@@ -500,90 +502,94 @@ struct ChildView: View {
 // ParentView.username (source) ←→ ChildView.name (binding)
 ```
 
-#### @StateObject — Владение reference type
+#### @Observable — модель-класс (Observation, iOS 17+)
+
+Начиная с iOS 17 у ссылочных моделей **один** способ стать наблюдаемыми — макрос `@Observable` из фреймворка Observation. Он заменяет всю связку `ObservableObject` + `@Published` + `@StateObject` / `@ObservedObject` / `@EnvironmentObject`.
 
 ```swift
-class UserStore: ObservableObject {
-    // ПОЧЕМУ @Published: автоматически отправляет уведомления об изменениях
-    @Published var users: [User] = []
+import Observation
 
-    func loadUsers() {
-        // API call...
-        // ПОЧЕМУ objectWillChange.send() вызывается автоматически:
-        // @Published делает это перед изменением
-        users = fetchedUsers
+// ПОЧЕМУ @Observable: макрос сам генерирует отслеживание доступа к свойствам.
+// @Published больше не нужен — наблюдаемо КАЖДОЕ хранимое свойство.
+@Observable
+final class UserStore {
+    var users: [User] = []
+    var isLoading = false
+
+    // ПОЧЕМУ @ObservationIgnored: поле не участвует в UI — незачем его отслеживать
+    @ObservationIgnored private let api: APIClient = .shared
+
+    func loadUsers() async {
+        isLoading = true
+        defer { isLoading = false }
+        users = await api.fetchUsers()
     }
 }
+```
 
+**Как модель попадает во view — три случая, три инструмента:**
+
+```swift
+// 1) View СОЗДАЁТ и владеет моделью -> @State (да, @State, не @StateObject).
+//    @State теперь отвечает за владение и для value, и для reference types.
 struct UserListView: View {
-    // ПОЧЕМУ @StateObject: создаёт и владеет экземпляром
-    // ПОЧЕМУ не @State: @State для value types, @StateObject для reference types
-    @StateObject private var store = UserStore()
+    @State private var store = UserStore()
 
     var body: some View {
         List(store.users) { user in
             Text(user.name)
         }
-        .onAppear {
-            store.loadUsers()
-        }
+        .task { await store.loadUsers() }
     }
+}
 
-    // ПОЧЕМУ важно: @StateObject сохраняет экземпляр между перерисовками
-    // @ObservedObject создавал бы новый при каждой перерисовке родителя!
+// 2) View ПОЛУЧАЕТ модель извне -> обычное свойство, без обёртки вообще.
+//    Никакого @ObservedObject: отслеживание работает само.
+struct UserRowsView: View {
+    let store: UserStore
+
+    var body: some View {
+        List(store.users) { Text($0.name) }
+    }
+}
+
+// 3) View нужны БИНДИНГИ к полям модели -> @Bindable.
+struct EditProfileView: View {
+    @Bindable var user: User   // User тоже @Observable-класс
+
+    var body: some View {
+        TextField("Имя", text: $user.name)   // ПОЧЕМУ @Bindable: даёт $-проекцию
+    }
 }
 ```
 
-#### @ObservedObject — Наблюдение за reference type
+**Главный выигрыш — гранулярность.** `ObservableObject` уведомлял через один `objectWillChange` на весь объект: тронул любое `@Published`-поле — перерисовались все подписанные view. Observation отслеживает **конкретные свойства, прочитанные внутри `body`**. View, читающий только `store.isLoading`, не перерисуется от изменения `store.users`.
+
+#### DI через окружение: @Environment(Тип.self)
 
 ```swift
-struct ParentView: View {
-    @StateObject private var store = UserStore() // Владелец
-
-    var body: some View {
-        ChildView(store: store) // Передаём reference
-    }
-}
-
-struct ChildView: View {
-    // ПОЧЕМУ @ObservedObject: не владеет, только наблюдает
-    // ПОЧЕМУ не @StateObject: родитель уже владеет
-    @ObservedObject var store: UserStore
-
-    var body: some View {
-        List(store.users) { user in
-            Text(user.name)
-        }
-    }
-}
-
-// Правило: используй @StateObject там, где создаёшь объект
-//          используй @ObservedObject там, где получаешь из вне
-```
-
-#### @EnvironmentObject — Dependency Injection
-
-```swift
-class ThemeManager: ObservableObject {
-    @Published var isDarkMode = false
+@Observable
+final class ThemeManager {
+    var isDarkMode = false
 }
 
 @main
 struct MyApp: App {
-    @StateObject private var theme = ThemeManager()
+    @State private var theme = ThemeManager()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                // ПОЧЕМУ environmentObject: доступен всем дочерним views
-                .environmentObject(theme)
+                // ПОЧЕМУ .environment(theme): для @Observable-объектов
+                // используется тот же .environment, что и для системных значений
+                .environment(theme)
         }
     }
 }
 
 struct DeepNestedView: View {
-    // ПОЧЕМУ @EnvironmentObject: получаем из environment без передачи через всю цепочку
-    @EnvironmentObject var theme: ThemeManager
+    // ПОЧЕМУ @Environment(ThemeManager.self): достаём по типу, без prop drilling
+    @Environment(ThemeManager.self) private var theme
 
     var body: some View {
         Text("Theme")
@@ -591,9 +597,55 @@ struct DeepNestedView: View {
     }
 }
 
-// ПОЧЕМУ удобно: избегаем prop drilling (передачи через 10 уровней)
-// ПОЧЕМУ осторожно: crash если не передан в .environmentObject()
+// Нужен биндинг к объекту из окружения? Переобъяви его локально:
+struct SettingsView: View {
+    @Environment(ThemeManager.self) private var theme
+
+    var body: some View {
+        @Bindable var theme = theme          // ← локальный @Bindable в body
+        Toggle("Тёмная тема", isOn: $theme.isDarkMode)
+    }
+}
 ```
+
+> ⚠️ Как и `@EnvironmentObject`, `@Environment(Тип.self)` падает в рантайме, если объект не положили в окружение. Это по-прежнему контракт, который компилятор не проверяет.
+
+#### Как было до iOS 17: ObservableObject (legacy)
+
+Этот слой всё ещё живой — его придётся читать в существующих кодовых базах и поддерживать при deployment target ниже iOS 17.
+
+```swift
+// LEGACY. Для нового кода — @Observable выше.
+final class UserStore: ObservableObject {
+    @Published var users: [User] = []       // уведомление только для @Published-полей
+}
+
+struct ParentView: View {
+    @StateObject private var store = UserStore()   // владеет, переживает перерисовку
+    var body: some View { ChildView(store: store) }
+}
+
+struct ChildView: View {
+    @ObservedObject var store: UserStore           // наблюдает, не владеет
+    var body: some View { List(store.users) { Text($0.name) } }
+}
+
+// DI: .environmentObject(store) + @EnvironmentObject var store: UserStore
+```
+
+**Таблица перехода:**
+
+| Было (ObservableObject) | Стало (Observation, iOS 17+) |
+|---|---|
+| `class M: ObservableObject` + `@Published` на каждом поле | `@Observable final class M`, поля без обёрток |
+| `@StateObject private var m = M()` | `@State private var m = M()` |
+| `@ObservedObject var m: M` | `let m: M` (обёртка не нужна) |
+| `@EnvironmentObject var m: M` | `@Environment(M.self) private var m` |
+| `.environmentObject(m)` | `.environment(m)` |
+| `$m.field` из `@ObservedObject` | `@Bindable var m: M`, затем `$m.field` |
+| Перерисовка на любое `@Published` | Перерисовка только на реально прочитанные в `body` свойства |
+
+> Смешивать нельзя: `@Observable`-класс **не работает** с `@StateObject` / `@ObservedObject` / `@EnvironmentObject`, а `ObservableObject` — с `@Environment(Тип.self)` и `@Bindable`. Мигрируется модель целиком.
 
 #### @Environment — Системные значения
 
@@ -643,14 +695,16 @@ struct ParentView: View {
 
 **Сравнение Property Wrappers:**
 
-| Wrapper | Владение | Тип данных | Использование |
-|---------|----------|-----------|---------------|
-| @State | Да | Value type | Локальное состояние |
-| @Binding | Нет | Любой | Двусторонняя связь |
-| @StateObject | Да | Reference type | Создание ObservableObject |
-| @ObservedObject | Нет | Reference type | Наблюдение за переданным объектом |
-| @EnvironmentObject | Нет | Reference type | DI через окружение |
-| @Environment | Нет | Любой | Системные/кастомные значения |
+| Wrapper | Владение | Тип данных | Использование | Статус |
+|---------|----------|-----------|---------------|--------|
+| `@State` | Да | Value **и** `@Observable`-reference | Локальное состояние, владение моделью | Актуально |
+| `@Binding` | Нет | Любой | Двусторонняя связь со значением | Актуально |
+| `@Bindable` | Нет | `@Observable`-reference | `$`-проекции к полям модели | Актуально (iOS 17+) |
+| *(без обёртки)* `let m: M` | Нет | `@Observable`-reference | Модель передана снаружи | Актуально (iOS 17+) |
+| `@Environment` | Нет | Системные значения, `@Observable`-типы | Системные настройки и DI по типу | Актуально |
+| `@StateObject` | Да | `ObservableObject` | Создание модели до iOS 17 | Legacy |
+| `@ObservedObject` | Нет | `ObservableObject` | Наблюдение за переданным объектом | Legacy |
+| `@EnvironmentObject` | Нет | `ObservableObject` | DI через окружение до iOS 17 | Legacy |
 
 ### 4. View Modifiers и Композиция
 
@@ -1304,13 +1358,13 @@ print(buildMessage(includeGreeting: true))
 | **Язык** | Swift | Kotlin |
 | **Декларативность** | `var body: some View` | `@Composable fun Content()` |
 | **State** | `@State`, `@Binding` | `remember`, `mutableStateOf` |
-| **ViewModel** | `@StateObject`, `@ObservedObject` | `viewModel()`, `collectAsState()` |
+| **ViewModel** | `@Observable` + `@State` (legacy: `@StateObject`) | `viewModel()`, `collectAsState()` |
 | **Layouts** | `VStack`, `HStack`, `ZStack` | `Column`, `Row`, `Box` |
 | **Lists** | `List`, `LazyVStack` | `LazyColumn`, `LazyRow` |
 | **Модификаторы** | `.padding()`, `.background()` | `.padding()`, `.background()` |
 | **Navigation** | `NavigationStack` | `NavController`, `NavHost` |
 | **Анимации** | `withAnimation`, `.animation()` | `animate*AsState`, `AnimatedVisibility` |
-| **DI** | `@EnvironmentObject` | `CompositionLocal` |
+| **DI** | `@Environment(Тип.self)` (legacy: `@EnvironmentObject`) | `CompositionLocal` |
 | **Preview** | `#Preview { ... }` | `@Preview @Composable` |
 
 **Примеры кода:**
@@ -1364,7 +1418,7 @@ fun Counter() {
 
 ## 6 типичных ошибок
 
-### ❌ Ошибка 1: @ObservedObject вместо @StateObject
+### ❌ Ошибка 1: view не владеет своей моделью
 
 ```swift
 // ❌ НЕПРАВИЛЬНО
@@ -1375,26 +1429,33 @@ struct ParentView: View {
 }
 
 struct ChildView: View {
-    @ObservedObject var viewModel = ViewModel()
-    // ПОЧЕМУ плохо: создаёт новый экземпляр при каждой перерисовке родителя!
+    // ПОЧЕМУ плохо: обычное свойство инициализируется заново
+    // при КАЖДОМ пересоздании struct View — состояние теряется
+    var viewModel = ViewModel()
 
     var body: some View {
         Text(viewModel.data)
     }
 }
 
-// ✅ ПРАВИЛЬНО
+// ✅ ПРАВИЛЬНО (iOS 17+, ViewModel помечен @Observable)
 struct ChildView: View {
-    @StateObject private var viewModel = ViewModel()
-    // ПОЧЕМУ хорошо: создаёт один раз и сохраняет между перерисовками
+    // ПОЧЕМУ хорошо: @State привязывает объект к view identity,
+    // экземпляр создаётся один раз и переживает перерисовки
+    @State private var viewModel = ViewModel()
 
     var body: some View {
         Text(viewModel.data)
     }
 }
+
+// ✅ Тот же принцип в legacy-мире: @StateObject вместо @ObservedObject
+//    (@ObservedObject не владеет и не защищает от пересоздания)
 ```
 
-**Последствия:** Потеря состояния, лишние инициализации, утечки памяти.
+**Последствия:** Потеря состояния, лишние инициализации, повторные сетевые запросы.
+
+**Правило одно на обе эпохи:** обёртка владения (`@State` / legacy `@StateObject`) — там, где объект **создаётся**. Где объект приходит снаружи — обёртка не нужна (`let m: M`) или нужна только для биндингов (`@Bindable`).
 
 ### ❌ Ошибка 2: Тяжёлые вычисления в body
 
@@ -1663,20 +1724,32 @@ Text("Core")
 Порядок = структура вложенности.
 ```
 
-### 4. ObservableObject как радиовещание
+### 4. Наблюдение за моделью: радиовещание vs адресная рассылка
 
 ```
+LEGACY — ObservableObject = радиостанция (широковещание):
 ┌────────────────────────┐
-│ ObservableObject       │  Радиостанция
-│ @Published var data    │
+│ class M: ObservableObj │
+│ @Published var a, b    │
 └──────────┬─────────────┘
-           │ objectWillChange (сигнал)
+           │ objectWillChange — ОДИН сигнал на весь объект
      ┌─────┼─────┬─────┐
      ▼     ▼     ▼     ▼
-   View1 View2 View3 View4  Радиоприёмники
+   View1 View2 View3 View4   ← перерисовываются ВСЕ,
+                               даже те, кто читал только `b`,
+                               а изменилось `a`
 
-Когда @Published меняется → все подписчики получают уведомление.
+СЕЙЧАС — @Observable = адресная рассылка (Observation):
+┌────────────────────────┐
+│ @Observable class M    │
+│ var a  ──────────────► │─── читает body View1, View3
+│ var b  ──────────────► │─── читает body View2
+└────────────────────────┘
+Меняется `a` → перерисуются только View1 и View3.
+View2 не трогается: он `a` в своём body не читал.
 ```
+
+Разница не косметическая: широковещание превращает любую «горячую» модель в источник лишних перерисовок по всему экрану, и лечится это дроблением ViewModel'ей. Observation убирает саму причину.
 
 ### 5. SwiftUI как автомобиль с автоматической коробкой передач
 
@@ -1712,7 +1785,7 @@ Text("Core")
 
 **[[ios-swiftui-vs-uikit]]** — Понимание различий между SwiftUI и UIKit необходимо для принятия архитектурных решений в iOS-проектах. SwiftUI использует декларативную парадигму с автоматическим diffing и реактивным state management, тогда как UIKit основан на императивном подходе с ручной синхронизацией состояния и UI. В реальных проектах оба фреймворка часто сосуществуют через UIViewRepresentable и UIHostingController, поэтому глубокое знание обоих подходов позволяет выбирать оптимальный инструмент для каждого конкретного компонента.
 
-**[[ios-state-management]]** — Управление состоянием является центральной концепцией SwiftUI, определяющей всю архитектуру приложения. SwiftUI предоставляет иерархию property wrappers (@State, @Binding, @StateObject, @ObservedObject, @EnvironmentObject), каждый из которых решает конкретную задачу владения и передачи данных. Неправильный выбор wrapper-а приводит к потере состояния, лишним перерисовкам или утечкам памяти, поэтому понимание data flow в SwiftUI является фундаментальным навыком для продуктивной разработки.
+**[[ios-state-management]]** — Управление состоянием является центральной концепцией SwiftUI, определяющей всю архитектуру приложения. SwiftUI предоставляет иерархию property wrappers (@State, @Binding, @Bindable, @Environment; в legacy-коде — @StateObject, @ObservedObject, @EnvironmentObject), каждый из которых решает конкретную задачу владения и передачи данных. Неправильный выбор wrapper-а приводит к потере состояния, лишним перерисовкам или утечкам памяти, поэтому понимание data flow в SwiftUI является фундаментальным навыком для продуктивной разработки.
 
 ## Источники и дальнейшее чтение
 
@@ -1775,8 +1848,8 @@ SwiftUI революционизировал разработку под iOS, с
 > [!question]- Вы видите, что экран мерцает при каждом нажатии кнопки. @State переменная обновляется в body. В чём проблема?
 > Вероятно, тяжёлая операция выполняется синхронно в body или создаётся новый объект при каждом вызове body (например, StateObject в body вместо @StateObject property). Body должен быть чистой функцией без side effects. Тяжёлые операции -- в .task или .onAppear.
 
-> [!question]- Почему @StateObject нужно использовать вместо @ObservedObject при создании объекта внутри View?
-> @StateObject гарантирует, что объект создаётся один раз и переживает пересоздание struct View. @ObservedObject не владеет объектом -- если View пересоздаётся (что происходит часто), объект пересоздаётся тоже, теряя состояние. @StateObject = создатель, @ObservedObject = наблюдатель.
+> [!question]- Почему модель, создаваемая внутри View, обязана лежать под обёрткой владения (@State, а в legacy-коде @StateObject)?
+> Struct View пересоздаётся часто и дёшево. Обычное свойство инициализируется при каждом таком пересоздании — объект и его состояние теряются, побочные эффекты (запросы) повторяются. Обёртка владения привязывает экземпляр к view identity, а не к конкретному экземпляру struct: создаётся один раз, живёт, пока жива идентичность view. @ObservedObject этой гарантии не даёт — он только наблюдатель.
 
 ---
 
@@ -1790,9 +1863,9 @@ SwiftUI описывает "что" должно быть на экране, с�
 ?
 @State -- property wrapper для локального состояния View. Хранит значение в отдельной памяти, переживающей пересоздание struct. Используется для простых value types (Bool, String, Int), принадлежащих только этому View.
 
-В чём разница между @StateObject и @ObservedObject?
+Как с iOS 17 передаётся @Observable-модель во view — три случая?
 ?
-@StateObject создаёт и владеет ObservableObject (используется при первом создании). @ObservedObject только наблюдает за объектом, полученным извне. При пересоздании View @StateObject сохраняет объект, @ObservedObject -- нет.
+Создаём и владеем -> @State private var m = M(). Получаем снаружи -> обычное let m: M, обёртка не нужна. Нужны биндинги -> @Bindable var m: M. DI через окружение -> @Environment(M.self) + .environment(m). Legacy-соответствия: @StateObject / @ObservedObject / — / @EnvironmentObject.
 
 Как работают модификаторы (modifiers) в SwiftUI?
 ?
@@ -1808,7 +1881,7 @@ SwiftUI описывает "что" должно быть на экране, с�
 
 | Направление | Куда | Зачем |
 |-------------|------|-------|
-| Следующий шаг | [[ios-state-management]] | Освоить @StateObject, @EnvironmentObject и продвинутое управление состоянием |
+| Следующий шаг | [[ios-state-management]] | Освоить Observation (@Observable/@Bindable/@Environment) и продвинутое управление состоянием |
 | Углубиться | [[ios-swiftui-vs-uikit]] | Понять когда SwiftUI, когда UIKit, и как их совмещать |
 | Смежная тема | [[android-compose]] | Сравнить декларативные подходы Apple и Google |
 | Обзор | [[ios-overview]] | Вернуться к карте раздела |
