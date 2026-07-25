@@ -116,9 +116,9 @@ next_review:
 | 2017 | Google анонсирует R8 |
 | 2018 | R8 в preview (AGP 3.2) |
 | 2019 | R8 по умолчанию (AGP 3.4) |
-| 2020 | R8 Full Mode в preview |
-| 2022 | R8 Full Mode по умолчанию (AGP 8.0) |
-| 2024 | ProGuard deprecation в Android |
+| 2020 | R8 Full Mode в preview (opt-in через `android.enableR8.fullMode=true`) |
+| 2021 | AGP 7.0 убирает возможность шринковать ProGuard'ом — остаётся только R8 |
+| 2023 | R8 Full Mode по умолчанию (AGP 8.0, апрель 2023) |
 
 ### Почему R8 заменил ProGuard
 
@@ -190,8 +190,10 @@ android {
 │  ├── + Включены оптимизации                                                │
 │  └── Рекомендуется для production                                          │
 │                                                                             │
-│  Расположение:                                                              │
-│  $ANDROID_HOME/tools/proguard/                                              │
+│  Расположение: файлы правил поставляются САМИМ AGP и подключаются          │
+│  через getDefaultProguardFile("proguard-android-optimize.txt").             │
+│  Каталога $ANDROID_HOME/tools/proguard/ в современном SDK НЕТ —             │
+│  он исчез вместе со старым SDK Tools.                                       │
 │                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -699,14 +701,14 @@ android {
 ### Retrace: Декодирование stack traces
 
 ```bash
-# Использование retrace
-# $ANDROID_HOME/tools/proguard/bin/retrace.sh
+# Использование retrace (R8-версия из cmdline-tools, НЕ старый proguard/retrace.sh)
+# $ANDROID_HOME/cmdline-tools/latest/bin/retrace
 
 # Из файла
-retrace.sh mapping.txt stacktrace.txt
+retrace mapping.txt stacktrace.txt
 
 # Интерактивно
-retrace.sh mapping.txt
+retrace mapping.txt
 # Вставляем stack trace, Ctrl+D для обработки
 ```
 

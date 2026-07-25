@@ -51,9 +51,10 @@ Build system оперирует **DAG зависимостей**:
 | 1976 | **Make** (Feldman, Bell Labs) | Правила на основе файлов + timestamps |
 | 2000 | **Ant** (Apache) | XML-описание, кроссплатформенность |
 | 2004 | **Maven** | Convention over configuration + dependency management |
-| 2007 | **Bazel** (Google, внутр. как Blaze) | Герметичные сборки, distributed cache |
-| 2012 | **Gradle** | Декларативный DSL + инкрементальная сборка |
-| 2023 | **Gradle Build Cache** | Remote cache, configuration cache |
+| 2007 | **Gradle** (первый релиз; 1.0 — 2012) | Декларативный DSL + инкрементальная сборка |
+| 2015 | **Bazel** (Google открывает внутренний Blaze) | Герметичные сборки, remote execution |
+| 2017 | **Gradle Build Cache** (Gradle 3.5) | Переиспользование результатов задач, remote cache |
+| 2023 | **Configuration cache** стабилизирован (Gradle 8.1) | Кэш самой фазы конфигурации |
 
 ### Три модели инвалидации
 
@@ -166,12 +167,12 @@ REMOTE КЭШ (CI):
 
 В Java-мире build-системы прошли три поколения. **Apache Ant** (2000) перенёс идеи Make в XML-формат, но остался императивным — разработчик описывал "как" собирать. **Maven** (Jason van Zyl, 2004) совершил revolution, введя convention-over-configuration: стандартная структура каталогов, lifecycle phases и централизованные репозитории артефактов (Maven Central). **Gradle** (Hans Dockter, 2007) объединил декларативность Maven с гибкостью Groovy/Kotlin DSL, добавив incremental build и build cache.
 
-Параллельно Google внутренне разработал Blaze (2005), опубликованный как **Bazel** (2015) — build-систему с hermetic builds (полная изоляция от окружения) и remote execution, рассчитанную на монорепозитории с миллионами файлов. Facebook создал **Buck** (2013) для мобильной разработки. В JavaScript-экосистеме появились **Turborepo** и **Nx** (2020+) для управления монорепозиториями.
+Параллельно Google внутренне разработал Blaze (середина 2000-х), опубликованный как **Bazel** (2015) — build-систему с hermetic builds (полная изоляция от окружения) и remote execution, рассчитанную на монорепозитории с миллионами файлов. Facebook создал **Buck** (2013) для мобильной разработки. В JavaScript-экосистеме появились **Turborepo** и **Nx** (2020+) для управления монорепозиториями.
 
 ```
 1976: Make (файлы, timestamps)
         │
-1999: Ant (XML, Java-centric)
+2000: Ant (XML, Java-centric)
         │
 2004: Maven (conventions, dependency management)
         │
