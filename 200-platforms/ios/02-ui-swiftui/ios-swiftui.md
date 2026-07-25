@@ -41,11 +41,12 @@ SwiftUI — это декларативный фреймворк от Apple дл
 
 ## Зачем это нужно?
 
-**Статистика внедрения (2026):**
-- 78% новых iOS-приложений используют SwiftUI полностью или частично
-- 92% iOS-разработчиков считают SwiftUI основным направлением развития
-- В 3-4 раза меньше кода по сравнению с UIKit для типовых UI
-- На 40% быстрее разработка MVP-приложений
+**Куда сместился центр тяжести:**
+- Apple выпускает новые UI-поверхности сразу под SwiftUI и часто **только** под SwiftUI: WidgetKit, Live Activities, watchOS-приложения целиком, Control Center controls. UIKit-аналога у них нет — это не предпочтение, а отсутствие выбора.
+- Multiplatform-таргеты (visionOS) не имеют полноценного UIKit-пути.
+- Для типового декларативного экрана кода заметно меньше: нет делегатов, `IBOutlet`, segue и ручной синхронизации view ↔ модель.
+
+> Ходовые проценты внедрения («78% приложений», «92% разработчиков») по индустрии не имеют прослеживаемого замера — здесь они не приводятся.
 
 **Причины перехода:**
 1. **Производительность разработки** — Live Preview ускоряет итерации
@@ -136,7 +137,7 @@ Text("Температура: \(temperature)°C") // ПОЧЕМУ автообн
 Text("Hello")           // Булочка
     .padding()          // Салат
     .background(.blue)  // Котлета
-    .cornerRadius(8)    // Сыр
+    .clipShape(.rect(cornerRadius: 8))  // Сыр
 ```
 
 Меняешь порядок — получишь другой результат (как если положить котлету поверх булочки).
@@ -699,7 +700,7 @@ struct CardStyle: ViewModifier {
         content
             .padding()
             .background(.white)
-            .cornerRadius(12)
+            .clipShape(.rect(cornerRadius: 12))
             .shadow(radius: 5)
     }
 }
@@ -774,7 +775,7 @@ ZStack(alignment: .topLeading) {
     Text("Badge")
         .padding(4)
         .background(.red)
-        .cornerRadius(4)
+        .clipShape(.rect(cornerRadius: 4))
 }
 // ПОЧЕМУ ZStack: элементы накладываются друг на друга
 // ПОЧЕМУ alignment: положение дочерних элементов относительно друг друга
@@ -1354,8 +1355,10 @@ fun Counter() {
 **Ключевые различия:**
 - SwiftUI использует property wrappers (`@State`), Compose — делегаты (`by remember`)
 - SwiftUI — protocol-oriented (`View`), Compose — function-based (`@Composable`)
-- SwiftUI — `ObservableObject`, Compose — `StateFlow`/`LiveData`
-- SwiftUI компилирует в native UIKit/AppKit, Compose — в Android Views
+- Наблюдаемая модель: SwiftUI — макрос `@Observable` (Observation, iOS 17+; до него `ObservableObject`), Compose — `StateFlow` / `mutableStateOf`
+- **Рендеринг у обоих — собственный, не «обёртка над старым тулкитом»:**
+  - Compose **не** компилируется в Android `View`. Composable-функции эмитят узлы `LayoutNode` в собственное дерево; вся иерархия живёт внутри **одного** `AndroidComposeView` (единственный настоящий `View`), который сам делает measure/layout/draw на Canvas.
+  - SwiftUI тоже не транслируется в `UIView` один-к-одному: он строит своё дерево и рендерит преимущественно через CoreAnimation-слои. UIKit/AppKit подключается точечно — там, где view построен на `UIViewRepresentable` или на компоненте, у которого нет нативной SwiftUI-реализации.
 
 ---
 
@@ -1453,8 +1456,10 @@ Text("Tap me")
     .onTapGesture {
         print("Tapped")
     }
-// ПОЧЕМУ плохо: onTapGesture срабатывает только на padding области,
-// не на синем фоне!
+// ПОЧЕМУ плохо: .background(.blue) закрасил только габариты самого Text.
+// .padding() добавил ПРОЗРАЧНОЕ поле вокруг — а прозрачные области
+// в SwiftUI по умолчанию не участвуют в hit-testing.
+// Итог: тап ловится только по синему прямоугольнику, промах по рамке.
 
 // ✅ ПРАВИЛЬНО
 Text("Tap me")
@@ -1463,23 +1468,39 @@ Text("Tap me")
     .onTapGesture {
         print("Tapped")
     }
-// ПОЧЕМУ хорошо: onTapGesture на всей синей области
+// ПОЧЕМУ хорошо: padding вошёл в размер ДО background,
+// поэтому синим залит весь кадр — и весь кадр непрозрачен и кликабелен
 ```
 
 **Визуализация:**
 ```
 ❌ background → padding → tap:
 ┌─────────────────┐
-│  ┌───────────┐  │ ← tap area (только серая зона)
-│  │   BLUE    │  │
+│  ┌───────────┐  │ ← прозрачное поле: тапы ПРОЛЕТАЮТ мимо
+│  │   BLUE    │  │ ← tap area (только синий прямоугольник)
 │  └───────────┘  │
 └─────────────────┘
 
 ✅ padding → background → tap:
 ┌─────────────────┐
-│      BLUE       │ ← tap area (весь синий фон)
+│      BLUE       │ ← tap area (весь кадр)
 └─────────────────┘
 ```
+
+**Общее правило важнее частного случая.** Дело не в порядке модификаторов как таковом, а в том, что **SwiftUI хит-тестит по отрисованному содержимому, а не по кадру**. Как только в кадре есть пустое место (padding, `Spacer`, `frame` больше контента), оно перестаёт быть кликабельным. Чинится не перестановкой, а явным заданием интерактивной области:
+
+```swift
+HStack {
+    Text("Title")
+    Spacer()          // ← прозрачный: без contentShape тапы здесь теряются
+    Image(systemName: "chevron.right")
+}
+.padding()
+.contentShape(Rectangle())   // ← весь кадр становится интерактивным
+.onTapGesture { open() }
+```
+
+Это же — канонический ответ на «строка списка кликается только по тексту». `.contentShape(_:)` задаёт форму для hit-testing независимо от того, что нарисовано; для кастомных форм передаётся та же форма, что и в `.clipShape`, иначе тапы будут ловиться за пределами видимой фигуры.
 
 ### ❌ Ошибка 4: Прямое изменение @Binding в init
 
