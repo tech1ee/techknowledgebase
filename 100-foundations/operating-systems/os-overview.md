@@ -50,7 +50,7 @@ difficulty: 4
 | **Least Privilege** | Saltzer & Schroeder (1975) | Каждый компонент получает минимум привилегий |
 | **Separation of concerns** | Dijkstra (1968) | Каждый слой решает одну задачу |
 
-> **См. также**: [[os-processes-threads]] — процессы и потоки, [[os-memory-management]] — виртуальная память, [[os-fundamentals-for-devs]] — ОС глазами разработчика
+> **См. также**: [[os-processes-threads]] — процессы и потоки, [[os-memory-management]] — виртуальная память
 
 ---
 

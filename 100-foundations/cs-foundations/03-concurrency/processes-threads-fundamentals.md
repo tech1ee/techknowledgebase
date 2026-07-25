@@ -15,7 +15,7 @@ related:
   - "[[synchronization-primitives]]"
   - "[[async-models-overview]]"
 prerequisites:
-  - "[[os-fundamentals-for-devs]]"
+  - "[[os-overview]]"
   - "[[memory-model-fundamentals]]"
 ---
 
@@ -74,7 +74,7 @@ prerequisites:
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Memory Model** | Понять shared memory | [[memory-model-fundamentals]] |
-| **OS Fundamentals** | Базовое понимание работы ОС | [[os-fundamentals-for-devs]] |
+| **OS Fundamentals** | Базовое понимание работы ОС | [[os-overview]] |
 
 ---
 
@@ -672,7 +672,7 @@ Thread safety — корректная работа кода при одновр
 |-------------|------|-------|
 | Следующий шаг | [[concurrency-vs-parallelism]] | Понять разницу между конкурентностью и параллелизмом |
 | Углубиться | [[synchronization-primitives]] | Изучить mutex, semaphore и механизмы координации |
-| Смежная тема | [[os-fundamentals-for-devs]] | Как ОС управляет процессами на уровне ядра |
+| Смежная тема | [[os-processes-threads]] | Как ОС управляет процессами на уровне ядра |
 | Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
 
 ---

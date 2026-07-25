@@ -116,7 +116,7 @@ KMP компилирует один код в:
 | Материал | Описание |
 |----------|----------|
 | [[cpu-architecture-basics]] | Registers, cache |
-| [[os-fundamentals-for-devs]] | Syscalls, processes |
+| [[os-overview]] | Syscalls, processes, virtual memory |
 
 ---
 
@@ -171,7 +171,7 @@ ffi                         →    kmp-interop-deep-dive
 - [x] 03-concurrency (4/4) ✅ processes-threads-fundamentals, ✅ concurrency-vs-parallelism, ✅ synchronization-primitives, ✅ async-models-overview
 - [x] 04-type-systems (4/4) ✅ type-systems-fundamentals, ✅ generics-parametric-polymorphism, ✅ variance-covariance, ✅ type-erasure-reification
 - [x] 05-platform-interop (4/4) ✅ abi-calling-conventions, ✅ ffi-foreign-function-interface, ✅ memory-layout-marshalling, ✅ bridges-bindings-overview
-- [x] 06-appendix (2/2) ✅ cpu-architecture-basics, ✅ os-fundamentals-for-devs
+- [x] 06-appendix (1/1) ✅ cpu-architecture-basics
 
 **Всего:** 22/22 материалов (100%) 🎉
 

@@ -89,7 +89,6 @@ tags:
 | 20 | bridges-bindings-overview.md | 3000 | P1 | ffi |
 | **06-appendix** (0/2) |
 | 21 | cpu-architecture-basics.md | 2500 | P3 | — |
-| 22 | os-fundamentals-for-devs.md | 2500 | P3 | — |
 
 **Порядок выполнения по приоритетам:**
 
@@ -119,7 +118,6 @@ P2 (Medium — полнота раздела):
 
 P3 (Optional — справочные):
 18. cpu-architecture-basics.md
-19. os-fundamentals-for-devs.md
 ```
 
 ---

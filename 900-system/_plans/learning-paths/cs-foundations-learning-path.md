@@ -61,7 +61,7 @@ tags:
 
 ### Appendix (Hardware и OS)
 - [ ] [[cpu-architecture-basics]] — Fetch-Decode-Execute, регистры, cache hierarchy ⏱ 19m
-- [ ] [[os-fundamentals-for-devs]] — kernel vs user mode, system calls, virtual memory ⏱ 20m
+- [ ] [[os-overview]] — kernel vs user mode, system calls, virtual memory ⏱ 20m
 
 📝 День повторения
 

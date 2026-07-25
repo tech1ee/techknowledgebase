@@ -240,7 +240,7 @@ tags:
 |------|:--------:|:------------:|:--------:|:------:|
 | CS Foundations для KMP: Компьютерные основы для пони... | — | [[cs-foundations-overview]] | — | — |
 | CPU Architecture: что должен знать программист | — | [[cpu-architecture-basics]] | — | — |
-| OS Fundamentals: что должен знать разработчик | — | [[os-fundamentals-for-devs]] | — | — |
+| OS Fundamentals: что должен знать разработчик | — | [[os-overview]] | — | — |
 | Bytecode и виртуальные машины: как код исполняется б... | — | [[bytecode-virtual-machines]] | — | — |
 | Compilation Pipeline: путь кода от текста до исполнения | — | [[compilation-pipeline]] | — | — |
 | Интерпретация и JIT: от байткода к скорости | — | — | [[interpretation-jit]] | — |

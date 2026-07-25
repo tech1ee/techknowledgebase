@@ -24,7 +24,7 @@ tags:
 4. **Конкурентность** — [[processes-threads-fundamentals]] → [[concurrency-vs-parallelism]] → [[synchronization-primitives]] → [[async-models-overview]]
 5. **Типы** — [[type-systems-fundamentals]] → [[generics-parametric-polymorphism]] → [[variance-covariance]] → [[type-erasure-reification]]
 6. **Platform Interop** — [[abi-calling-conventions]] → [[ffi-foreign-function-interface]] → [[memory-layout-marshalling]] → [[bridges-bindings-overview]]
-7. **Appendix** — [[cpu-architecture-basics]] → [[os-fundamentals-for-devs]]
+7. **Appendix** — [[cpu-architecture-basics]] → [[os-overview]] (зона «Операционные системы»)
 
 ## Статьи по категориям
 
@@ -63,7 +63,7 @@ tags:
 
 ### 06 — Appendix (Приложение)
 - [[cpu-architecture-basics]] — Fetch-Decode-Execute, регистры, cache hierarchy (L1/L2/L3), branch prediction
-- [[os-fundamentals-for-devs]] — kernel vs user mode, system calls, virtual memory, процессы
+- [[os-overview]] — kernel vs user mode, system calls, virtual memory, процессы (карта зоны ОС)
 
 ## Ключевые концепции
 
