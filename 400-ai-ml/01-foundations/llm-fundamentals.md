@@ -75,7 +75,7 @@ tags:
 related:
   - "[[models-landscape]]"
   - "[[prompt-engineering-masterclass]]"
-  - "[[ai-ml-overview]]"
+  - "[[ai-ml-overview-v2]]"
   - "[[embeddings-complete-guide]]"
 sources_verified: true
 ---
@@ -1007,7 +1007,7 @@ Llama 70B (80 layers, d=8192, seq=4096, fp16):
 - [[prompt-engineering-masterclass]] - как эффективно работать с LLM
 - [[embeddings-complete-guide]] - векторные представления
 - [[rag-advanced-techniques]] - RAG для борьбы с галлюцинациями
-- [[ai-ml-overview]] - общий обзор AI Engineering
+- [[ai-ml-overview-v2]] - общий обзор AI Engineering
 
 ---
 
@@ -1044,7 +1044,7 @@ Llama 70B (80 layers, d=8192, seq=4096, fp16):
 
 **[[rag-advanced-techniques]]** — RAG (Retrieval-Augmented Generation) — основной метод борьбы с галлюцинациями LLM, описанными в разделе «Проблемы и ограничения». Понимание того, почему модель галлюцинирует (оптимизация правдоподобности, а не правдивости, knowledge cutoff), объясняет, зачем нужен RAG и какие продвинутые техники (Self-RAG, GraphRAG, Agentic RAG) решают конкретные ограничения наивного подхода.
 
-**[[ai-ml-overview]]** — Общий обзор AI Engineering даёт контекст, в который вписываются фундаменты LLM. Если данный материал отвечает на вопрос «как работают LLM», то обзор AI Engineering отвечает на вопрос «как строить продукты на базе LLM» — от prompt engineering и RAG до fine-tuning и production deployment. Рекомендуется как карта навигации по всему разделу AI/ML.
+**[[ai-ml-overview-v2]]** — Общий обзор AI Engineering даёт контекст, в который вписываются фундаменты LLM. Если данный материал отвечает на вопрос «как работают LLM», то обзор AI Engineering отвечает на вопрос «как строить продукты на базе LLM» — от prompt engineering и RAG до fine-tuning и production deployment. Рекомендуется как карта навигации по всему разделу AI/ML.
 
 ---
 

@@ -15,9 +15,9 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[rag-and-prompt-engineering]]"
-  - "[[ai-engineer-tech-stack]]"
-  - "[[ai-engineer-roadmap]]"
+  - "[[rag-advanced-techniques]]"
+  - "[[ai-tools-ecosystem-2025]]"
+  - "[[ai-engineering-moc]]"
 ---
 
 # Что такое AI Engineering
@@ -452,9 +452,9 @@ Midjourney     → Custom models    → Генерация изображени�
 
 ## Связи
 
-- Следующий шаг: [[rag-and-prompt-engineering]]
-- Инструменты: [[ai-engineer-tech-stack]]
-- Как начать: [[ai-engineer-roadmap]]
+- Следующий шаг: [[rag-advanced-techniques]]
+- Инструменты: [[ai-tools-ecosystem-2025]]
+- Как начать: [[ai-engineering-moc]]
 - Подход к обучению: [[learning-complex-things]]
 
 ---

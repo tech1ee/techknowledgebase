@@ -746,7 +746,7 @@ docker run -it my-app /bin/sh
 
 - Архитектура приложений: [[microservices-vs-monolith]]
 - Качество кода: [[technical-debt]]
-- Деплой AI-приложений: [[ai-engineer-tech-stack]]
+- Деплой AI-приложений: [[ai-tools-ecosystem-2025]]
 - Системный подход: [[systems-thinking]]
 
 ---

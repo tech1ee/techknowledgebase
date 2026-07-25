@@ -256,7 +256,7 @@ Warning Signs:          Recovery Actions:
 
 ### AI Engineering
 - [[ai-engineering-moc]] — AI tools + human judgment
-- [[rag-and-prompt-engineering]] — Prompt design as metacognition
+- [[prompt-engineering-masterclass]] — Prompt design as metacognition
 
 ---
 

@@ -1,7 +1,28 @@
+---
+title: "Design References: вендоренный кеш дизайн-спеков"
+created: 2026-04-09
+modified: 2026-07-25
+type: reference
+status: published
+area: craft
+tags:
+  - type/reference
+  - vendored
+---
+
 # DESIGN.md Reference Library
 
-AI-optimized design specs extracted from real company websites.
-Each file contains 9 sections: Visual Theme, Colors, Typography, Components, Layout, Elevation, Do's/Don'ts, Responsive, Agent Prompts.
+> [!info] Это не знание базы, а вендоренный кеш. Не редактировать вручную.
+> 16 файлов `<brand>/DESIGN.md` **сгенерированы машинно** из публичных сайтов компаний через `npx getdesign@latest` и перезаписываются целиком при следующем прогоне `update.sh` — любая ручная правка будет потеряна.
+>
+> - **Происхождение:** `bash 500-craft/design-references/update.sh`
+> - **Последняя генерация:** 2026-04-09
+> - **Почему по-английски и без frontmatter:** файлы не пишутся вручную, а приходят из генератора as-is. Приводить их к стандарту базы бессмысленно — следующий прогон всё откатит.
+> - **Что это содержательно:** извлечённые из чужих сайтов визуальные спеки (цвета, типографика, компоненты). Материал для насмотренности и для промптов агентам, а не собственные выводы.
+>
+> Устарело или нужен новый бренд — прогнать `update.sh` и обновить дату выше, а не править файлы.
+
+Каждый файл содержит 9 секций: Visual Theme, Colors, Typography, Components, Layout, Elevation, Do's/Don'ts, Responsive, Agent Prompts.
 
 ## Available References
 

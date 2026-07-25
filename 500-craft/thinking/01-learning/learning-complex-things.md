@@ -393,7 +393,7 @@ Anki — лучший инструмент. Бесплатный, с алгор�
 - Борьба с прокрастинацией: [[procrastination-science]]
 
 ### Практическое применение
-- Путь изучения AI Engineering: [[ai-engineer-roadmap]]
+- Путь изучения AI Engineering: [[ai-engineering-moc]]
 - Архитектурные паттерны: [[microservices-vs-monolith]]
 
 ---

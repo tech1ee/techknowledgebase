@@ -14,9 +14,9 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[ai-ml-overview]]"
-  - "[[rag-and-prompt-engineering]]"
-  - "[[ai-evaluation-metrics]]"
+  - "[[ai-ml-overview-v2]]"
+  - "[[rag-advanced-techniques]]"
+  - "[[agent-evaluation-testing]]"
 ---
 
 # Fine-tuning и адаптация моделей: LoRA, QLoRA, когда и зачем

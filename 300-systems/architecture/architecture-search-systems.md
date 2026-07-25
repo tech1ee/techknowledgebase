@@ -17,7 +17,7 @@ related:
   - "[[architecture-overview]]"
   - "[[databases-overview]]"
   - "[[caching-strategies]]"
-  - "[[ai-ml-overview]]"
+  - "[[ai-ml-overview-v2]]"
 prerequisites:
   - "[[api-design]]"
   - "[[caching-strategies]]"
@@ -89,7 +89,7 @@ BM25(q, d) = Σ IDF(qᵢ) × [tf(qᵢ, d) × (k₁ + 1)] / [tf(qᵢ, d) + k₁ �
 | 2010 | Elasticsearch (Shay Banon) | Distributed search + JSON API |
 | 2021 | OpenSearch (AWS fork) | Open source форк Elasticsearch |
 
-> **См. также**: [[databases-overview]] — SQL vs NoSQL, [[caching-strategies]] — кэширование результатов поиска, [[ai-ml-overview]] — vector search и semantic retrieval
+> **См. также**: [[databases-overview]] — SQL vs NoSQL, [[caching-strategies]] — кэширование результатов поиска, [[ai-ml-overview-v2]] — vector search и semantic retrieval
 
 ---
 
@@ -1447,7 +1447,7 @@ GET /products/_search
 - [[architecture-overview]] — обзор архитектуры
 - [[databases-overview]] — сравнение с databases
 - [[caching-strategies]] — кэширование результатов поиска
-- [[ai-ml-overview]] — embeddings для vector search
+- [[ai-ml-overview-v2]] — embeddings для vector search
 
 ---
 
