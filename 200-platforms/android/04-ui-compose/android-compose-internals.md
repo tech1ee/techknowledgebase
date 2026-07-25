@@ -568,11 +568,18 @@ fun Child(items: List<Int>) {
 }
 ```
 
-**Включение Strong Skipping:**
+**Управление Strong Skipping:**
+
+С Kotlin 2.0.20 strong skipping включён по умолчанию, а старый флаг `enableStrongSkipping` объявлен deprecated и удалён — режим управляется через `featureFlags`:
+
 ```kotlin
 // build.gradle.kts
 composeCompiler {
-    enableStrongSkipping = true  // Default в Kotlin 2.0.20+
+    // Включено по умолчанию; явное включение (например, на старом компиляторе):
+    featureFlags.add(ComposeFeatureFlag.StrongSkipping)
+
+    // Отключить, если нужно старое поведение:
+    // featureFlags.add(ComposeFeatureFlag.StrongSkipping.disabled())
 }
 ```
 
@@ -986,7 +993,7 @@ trace("MyComposable") {
 - **Demers A. et al. (1981). Incremental Evaluation in Attribute Grammar Systems.** — Incremental computation
 - **Reed D. (1978). Naming and Synchronization in a Decentralized Computer System.** — MVCC (Snapshot System)
 - **Berenson H. et al. (1995). A Critique of ANSI SQL Isolation Levels.** — Snapshot isolation
-- **Leland J. et al. (2019). Compose: A Positional Memoization System.** — Positional memoization в Compose
+- **Richardson L. (2019). [Compose from First Principles](https://intelligiblebabble.com/compose-from-first-principles/).** — Positional memoization в Compose, разбор от инженера команды Compose
 - **Emacs Gap Buffer (1985).** — Структура данных Slot Table
 
 ### Практические руководства
