@@ -521,11 +521,13 @@ class CacheMonitor:
 
 ### Реализация GPTCache
 
+> ⚠️ **Читай импорт внимательно.** Ниже `openai` — это `gptcache.adapter.openai`, а не официальный SDK. Адаптер намеренно воспроизводит pre-1.0 сигнатуру `openai.ChatCompletion.create(...)`, поэтому этот вызов **нельзя** копировать в код на openai-python 1.x, где канонично `client.chat.completions.create(...)`. Обёртка живёт в своём пространстве имён — не путать со свежим SDK.
+
 ```python
 # pip install gptcache
 
 from gptcache import Cache
-from gptcache.adapter import openai
+from gptcache.adapter import openai  # <- адаптер GPTCache, НЕ официальный SDK
 from gptcache.embedding import Onnx
 from gptcache.manager import CacheBase, VectorBase, get_data_manager
 from gptcache.similarity_evaluation.distance import SearchDistanceEvaluation
