@@ -10,7 +10,6 @@ mastery: 0
 last_reviewed:
 next_review:
 status: published
-level: intermediate-advanced
 confidence: high
 tags:
   - topic/ai-ml

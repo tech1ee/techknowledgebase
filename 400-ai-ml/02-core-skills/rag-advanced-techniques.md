@@ -1,14 +1,13 @@
 ---
 title: "RAG: Продвинутые техники"
 created: 2025-12-24
-updated: 2026-02-13
+modified: 2026-02-13
 reading_time: 120
 difficulty: 7
 study_status: not_started
 mastery: 0
 last_reviewed:
 next_review:
-level: advanced
 type: guide
 topics:
   - RAG

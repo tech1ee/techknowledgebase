@@ -63,7 +63,7 @@ Collins, Brown & Newman (1989) предложили модель Cognitive Appre
 ---
 title: "Название темы"
 created: YYYY-MM-DD
-updated: YYYY-MM-DD
+modified: YYYY-MM-DD
 type: deep-dive
 status: draft | review | complete
 difficulty: beginner | intermediate | advanced | expert

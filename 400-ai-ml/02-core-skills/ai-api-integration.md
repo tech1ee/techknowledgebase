@@ -13,9 +13,8 @@ tags:
   - type/concept
   - level/intermediate
 category: ai-ml
-level: intermediate
 created: 2025-12-28
-updated: 2025-12-28
+modified: 2025-12-28
 sources:
   - platform.openai.com
   - docs.anthropic.com

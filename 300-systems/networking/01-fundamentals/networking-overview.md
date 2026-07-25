@@ -1,7 +1,7 @@
 ---
 title: "Сетевые технологии: карта раздела"
-date_created: 2025-01-15
-date_modified: 2025-01-15
+created: 2025-01-15
+modified: 2025-01-15
 tags:
   - topic/networking
   - networking/fundamentals

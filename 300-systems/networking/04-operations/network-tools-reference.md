@@ -4,7 +4,6 @@ created: 2025-12-26
 modified: 2026-02-13
 type: reference
 status: published
-level: middle
 tags:
   - topic/networking
   - tools

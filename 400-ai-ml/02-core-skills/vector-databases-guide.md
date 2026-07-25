@@ -1,14 +1,13 @@
 ---
 title: "Vector Databases: Полное руководство"
 created: 2025-12-24
-updated: 2026-02-13
+modified: 2026-02-13
 reading_time: 75
 difficulty: 6
 study_status: not_started
 mastery: 0
 last_reviewed:
 next_review:
-level: intermediate-advanced
 type: guide
 topics:
   - vector-database

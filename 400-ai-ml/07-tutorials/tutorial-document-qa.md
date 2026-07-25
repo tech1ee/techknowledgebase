@@ -20,9 +20,8 @@ mastery: 0
 last_reviewed:
 next_review:
 category: ai-engineering
-date: 2025-12-24
+created: 2025-12-24
 status: published
-level: intermediate
 related:
   - "[[tutorial-rag-chatbot]]"
 ---

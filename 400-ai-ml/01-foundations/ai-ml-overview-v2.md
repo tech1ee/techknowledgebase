@@ -7,7 +7,7 @@ tags:
   - learning-path
   - type/moc
 category: ai-engineering
-date: 2025-01-15
+created: 2025-01-15
 status: published
 type: moc
 reading_time: 9

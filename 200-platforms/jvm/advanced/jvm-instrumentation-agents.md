@@ -21,7 +21,7 @@ sources:
   - asm-guide
   - agent-best-practices
 confidence: high
-date: 2025-11-25
+created: 2025-11-25
 modified: 2026-02-13
 reading_time: 22
 difficulty: 7

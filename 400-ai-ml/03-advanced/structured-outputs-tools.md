@@ -1,14 +1,13 @@
 ---
 title: "Structured Outputs и Tool Use: От хаоса к порядку"
 created: 2025-12-24
-updated: 2026-02-13
+modified: 2026-02-13
 reading_time: 109
 difficulty: 5
 study_status: not_started
 mastery: 0
 last_reviewed:
 next_review:
-level: intermediate
 type: guide
 topics:
   - structured-outputs

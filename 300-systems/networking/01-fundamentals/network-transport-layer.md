@@ -1,7 +1,7 @@
 ---
 title: "Транспортный уровень: TCP, UDP, QUIC"
-date_created: 2025-01-15
-date_modified: 2026-02-13
+created: 2025-01-15
+modified: 2026-02-13
 tags:
   - topic/networking
   - networking/transport

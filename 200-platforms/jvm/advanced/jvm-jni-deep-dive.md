@@ -19,7 +19,7 @@ sources:
   - oracle-jni-guide
   - openjdk-jni
 confidence: high
-date: 2025-11-25
+created: 2025-11-25
 modified: 2026-02-13
 reading_time: 20
 difficulty: 8

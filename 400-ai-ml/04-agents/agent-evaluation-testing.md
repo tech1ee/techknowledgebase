@@ -12,9 +12,8 @@ tags:
   - type/concept
   - level/intermediate
 category: ai-ml
-level: intermediate-advanced
 created: 2026-01-11
-updated: 2026-02-13
+modified: 2026-02-13
 reading_time: 51
 difficulty: 6
 study_status: not_started

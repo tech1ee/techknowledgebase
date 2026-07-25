@@ -19,7 +19,7 @@ sources:
   - bytebuddy-docs
   - jvm-spec
 confidence: high
-date: 2025-12-02
+created: 2025-12-02
 modified: 2026-02-13
 reading_time: 21
 difficulty: 8

@@ -58,7 +58,7 @@ Robert Gagné в *"The Conditions of Learning"* (1965) определил дев
 ---
 title: "Название темы"
 created: YYYY-MM-DD
-updated: YYYY-MM-DD
+modified: YYYY-MM-DD
 type: deep-dive
 status: draft | review | complete
 difficulty: beginner | intermediate | advanced | expert

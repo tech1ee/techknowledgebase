@@ -1,7 +1,7 @@
 ---
 title: "Сетевые основы для разработчиков"
-date_created: 2025-12-26
-date_modified: 2026-02-13
+created: 2025-12-26
+modified: 2026-02-13
 type: concept
 status: published
 tags:

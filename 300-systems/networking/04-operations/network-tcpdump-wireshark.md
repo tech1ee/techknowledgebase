@@ -4,7 +4,6 @@ created: 2025-12-26
 modified: 2026-02-13
 type: tutorial
 status: published
-level: middle
 tags:
   - topic/networking
   - packet-analysis
