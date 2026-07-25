@@ -371,7 +371,7 @@ activity-compose = "1.9.3"
 navigation = "2.8.4"
 
 # Compose
-compose-bom = "2024.10.01"
+compose-bom = "2026.06.00"
 compose-compiler = "1.5.14"
 
 # Networking

@@ -95,7 +95,7 @@ Jetpack следует принципам **opinionated framework** (Fowler M. *
 
 ```kotlin
 // build.gradle.kts
-val composeBom = platform("androidx.compose:compose-bom:2026.01.01")
+val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
 implementation(composeBom)
 implementation("androidx.compose.ui:ui")           // версия из BOM
 implementation("androidx.compose.material3:material3") // версия из BOM
@@ -167,12 +167,12 @@ Lazy-инициализация компонентов при старте пр�
 
 ### navigation
 
-**Артефакты:** `navigation-compose`, `navigation3`
+**Артефакты:** `navigation-compose` (Nav2), `navigation3-runtime` + `navigation3-ui` (Nav3)
 
 Навигация в приложении: маршруты, deep links, Safe Args.
 
 - **Navigation 2** (`navigation-compose`) — стабильная версия, работает с XML и Compose
-- **Navigation 3** (`navigation3`) — **stable с ноября 2025**. Полностью переработана для Compose: разработчик сам контролирует back stack, лучшая интеграция с Compose state, поддержка adaptive layouts для foldables
+- **Navigation 3** (`navigation3-runtime` + `navigation3-ui` — единого артефакта `navigation3` нет). Полностью переработана для Compose: разработчик сам контролирует back stack, лучшая интеграция с Compose state, поддержка adaptive layouts для foldables
 
 Navigation 3 — рекомендуемый выбор для новых Compose-проектов. Подробнее: [[android-navigation]].
 
@@ -219,7 +219,7 @@ DI-фреймворк, рекомендованный Google. Надстройк
 
 ### compose
 
-**BOM:** `androidx.compose:compose-bom:2026.01.01`
+**BOM:** `androidx.compose:compose-bom:2026.06.00`
 **Версии (декабрь 2025):** Compose 1.10, Material 3 v1.4
 
 | Модуль | Назначение |
@@ -373,7 +373,7 @@ UI-автоматизация для View-based UI: onView(), perform(), check()
 
 | BOM | Что покрывает | Актуальная версия |
 |-----|-------------|------------------|
-| **Compose BOM** | compose-ui, foundation, material3, animation, runtime | `2026.01.01` |
+| **Compose BOM** | compose-ui, foundation, material3, animation, runtime | `2026.06.00` |
 | **Firebase BOM** | Analytics, Crashlytics, Auth, Firestore и др. | `33.x` |
 | **OkHttp BOM** | okhttp, logging-interceptor, mockwebserver | `4.12.x` |
 
@@ -385,7 +385,7 @@ UI-автоматизация для View-based UI: onView(), perform(), check()
 
 ```toml
 [versions]
-compose-bom = "2026.01.01"
+compose-bom = "2026.06.00"
 room = "2.7.0"
 hilt = "2.53"
 
@@ -430,12 +430,12 @@ hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 
 | # | Артефакт | Зачем |
 |---|----------|-------|
-| 1 | `compose-bom:2026.01.01` | BOM для всех Compose-библиотек |
+| 1 | `compose-bom:2026.06.00` | BOM для всех Compose-библиотек |
 | 2 | `compose-ui` + `compose-material3` | UI-слой |
 | 3 | `activity-compose` | Точка входа: `setContent {}` |
 | 4 | `lifecycle-runtime-compose` | `collectAsStateWithLifecycle()` |
 | 5 | `lifecycle-viewmodel-compose` | `viewModel()` в Compose |
-| 6 | `navigation3` | Навигация (или navigation-compose для Nav2) |
+| 6 | `navigation3-runtime` + `navigation3-ui` | Навигация (или navigation-compose для Nav2) |
 | 7 | `room-runtime` + `room-compiler` (KSP) | Локальная БД |
 | 8 | `datastore-preferences` | Key-value настройки |
 | 9 | `work-runtime-ktx` | Фоновые задачи |
@@ -474,7 +474,7 @@ hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 ## Ключевые карточки
 
 **Карточка 1**
-Front: Что делает Compose BOM `2026.01.01`?
+Front: Что делает Compose BOM `2026.06.00`?
 Back: Фиксирует совместимые версии всех Compose-библиотек (ui 1.10, material3 1.4 и др.). Подключается через `platform()`, после чего версии отдельных модулей указывать не нужно.
 
 **Карточка 2**

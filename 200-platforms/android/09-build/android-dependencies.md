@@ -564,7 +564,7 @@ dependencies {
 │  // Какие версии совместимы друг с другом???                               │
 │                                                                             │
 │  Решение — BOM:                                                             │
-│  implementation(platform("androidx.compose:compose-bom:2024.01.00"))       │
+│  implementation(platform("androidx.compose:compose-bom:2026.06.00"))       │
 │  implementation("androidx.compose.ui:ui")             // версия из BOM     │
 │  implementation("androidx.compose.material3:material3")                    │
 │  implementation("androidx.compose.foundation:foundation")                  │
@@ -580,7 +580,7 @@ dependencies {
 // build.gradle.kts
 dependencies {
     // Compose BOM
-    val composeBom = platform("androidx.compose:compose-bom:2024.01.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.06.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
@@ -612,7 +612,7 @@ dependencies {
 // build.gradle.kts
 dependencies {
     // BOM
-    implementation(platform("androidx.compose:compose-bom:2024.01.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.06.00"))
 
     // Override конкретной библиотеки
     implementation("androidx.compose.material3:material3:1.2.0-beta01")
@@ -646,7 +646,7 @@ dependencies {
 # Версии объявляются здесь
 kotlin = "1.9.21"
 agp = "8.2.0"
-compose-bom = "2024.01.00"
+compose-bom = "2026.06.00"
 coroutines = "1.7.3"
 retrofit = "2.9.0"
 room = "2.6.1"

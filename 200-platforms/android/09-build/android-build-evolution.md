@@ -726,7 +726,7 @@ dependencies {
 [versions]
 agp = "8.7.0"
 kotlin = "2.0.21"
-compose-bom = "2024.10.01"
+compose-bom = "2026.06.00"
 hilt = "2.52"
 retrofit = "2.11.0"
 room = "2.6.1"

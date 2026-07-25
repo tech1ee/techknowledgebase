@@ -498,7 +498,10 @@ fun AppNavigation() {
 
 ```kotlin
 // Dependencies
-implementation("androidx.navigation3:navigation3:1.0.0-alpha01")
+// Артефакт navigation3 не существует — библиотека разделена на runtime и UI.
+// Актуальные версии: 900-system/_meta/versions.md
+implementation("androidx.navigation3:navigation3-runtime:<version>")
+implementation("androidx.navigation3:navigation3-ui:<version>")
 
 // Back stack как SnapshotStateList — полный контроль
 @Composable
