@@ -2081,7 +2081,7 @@ fun quickSort(arr: IntArray, low: Int, high: Int) {
 
 ← Предыдущая: [[tries|Tries]]
 → Следующая: [[searching-algorithms|Searching Algorithms]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 
 ---

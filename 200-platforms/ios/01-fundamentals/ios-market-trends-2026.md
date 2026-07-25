@@ -77,7 +77,7 @@ tags:
 
 ### Связь с другими разделами
 
-- [[career-market-analysis]] — методологии анализа рынка труда в IT
+- career-market-analysis — методологии анализа рынка труда в IT
 - [[kmp-overview]] — Kotlin Multiplatform как фактор трансформации мобильного рынка
 
 ---

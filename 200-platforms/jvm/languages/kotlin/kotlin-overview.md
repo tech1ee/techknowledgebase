@@ -62,7 +62,7 @@ Kotlin воплощает несколько десятилетий исслед
 | **Уже знаешь Java?** | [[kotlin-interop]] — отличия и совместимость |
 | **Пишешь async код?** | [[kotlin-coroutines]] → [[kotlin-flow]] |
 | **Изучаешь ФП?** | [[kotlin-functional]] — lambdas, higher-order functions |
-| **Multiplatform?** | [[kotlin-multiplatform]] — один код для Android/iOS/Web |
+| **Multiplatform?** | kotlin-multiplatform — один код для Android/iOS/Web |
 
 ---
 
@@ -125,7 +125,7 @@ Kotlin воплощает несколько десятилетий исслед
 | [[kotlin-best-practices]] | Идиомы, конвенции, common pitfalls | Middle |
 | [[kotlin-testing]] | JUnit5, MockK, Kotest | Middle |
 | [[kotlin-interop]] | Java ↔ Kotlin, аннотации совместимости | Middle |
-| [[kotlin-multiplatform]] | KMP: один код для всех платформ | Senior |
+| kotlin-multiplatform | KMP: один код для всех платформ | Senior |
 
 ---
 
@@ -167,7 +167,7 @@ Kotlin воплощает несколько десятилетий исслед
 ### Связи с Android
 - [[android-overview]] — Kotlin для Android разработки
 - [[android-compose]] — Jetpack Compose (Kotlin DSL для UI)
-- [[android-coroutines]] — Coroutines в Android (lifecycle, viewModelScope)
+- android-coroutines — Coroutines в Android (lifecycle, viewModelScope)
 
 ### Связи с архитектурой
 - [[solid-principles]] — SOLID принципы в Kotlin

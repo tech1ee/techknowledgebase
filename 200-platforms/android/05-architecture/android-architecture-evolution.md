@@ -693,7 +693,7 @@ data class UsersScreen : Screen {
 | "Architecture Components решили все проблемы" | ViewModel не переживает process death (нужен SavedStateHandle). LiveData заменяется на StateFlow. Это был большой шаг, но эволюция продолжается |
 | "Каждая новая эра отменяет предыдущую" | Паттерны накапливаются, а не заменяются. MVVM вобрал идеи MVP. MVI добавил UDF поверх MVVM. Compose-native взял лучшее из всех подходов |
 
-> Полный список мифов об архитектурных паттернах: [[android-architecture-patterns#Мифы и заблуждения]]
+> Полный список мифов об архитектурных паттернах: android-architecture-patterns#Мифы и заблуждения
 
 ---
 
@@ -707,7 +707,7 @@ data class UsersScreen : Screen {
 | **Layered Architecture** | Presentation → Domain → Data. Постепенное появление слоёв от God Activity к Clean Architecture |
 | **Immutability** | От mutable ArrayList в God Activity → data class с val → sealed class State. Эволюция безопасности данных |
 
-> Полная таблица CS-фундамента для архитектурных паттернов: [[android-architecture-patterns#CS-фундамент]]
+> Полная таблица CS-фундамента для архитектурных паттернов: android-architecture-patterns#CS-фундамент
 
 ---
 

@@ -18,7 +18,6 @@ related:
   - "[[dependency-resolution]]"
   - "[[solid-principles]]"
   - "[[android-modularization]]"
-  - "[[kotlin-multiplatform-overview]]"
 prerequisites:
   - "[[solid-principles]]"
 reading_time: 18

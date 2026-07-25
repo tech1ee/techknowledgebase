@@ -438,9 +438,9 @@ Ray marching на mobile GPU без RT cores = альтернатива. Unreal 
 [[rendering-pipeline-overview]] — классическая rasterization pipeline.
 [[pbr-physically-based-rendering]] — rendering equation в context materials.
 [[gpu-architecture-fundamentals]] — RT cores как hardware extension.
-[[shadow-mapping-on-mobile]] — rasterized shadows (альтернатива RT shadows).
+shadow-mapping-on-mobile — rasterized shadows (альтернатива RT shadows).
 [[vulkan-on-android-fundamentals]] — Vulkan extensions для RT.
-[[image-based-lighting-ibl]] — альтернатива RT GI для static scenes.
+image-based-lighting-ibl — альтернатива RT GI для static scenes.
 [[ar-lighting-estimation]] — AR использует дополнительные RT techniques для realistic light blending.
 
 ---
@@ -516,9 +516,9 @@ Bounding Volume Hierarchy — tree of nested bounding boxes для ускоре�
 |---|---|
 | Стандартный pipeline | [[rendering-pipeline-overview]] |
 | Lighting detail | [[pbr-physically-based-rendering]] |
-| Shadows без RT | [[shadow-mapping-on-mobile]] |
+| Shadows без RT | shadow-mapping-on-mobile |
 | BVH и acceleration | [[vulkan-on-android-fundamentals]] |
-| Image-Based Lighting | [[image-based-lighting-ibl]] |
+| Image-Based Lighting | image-based-lighting-ibl |
 
 ---
 

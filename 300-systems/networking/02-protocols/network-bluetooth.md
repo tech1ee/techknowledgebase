@@ -71,7 +71,7 @@ Client ←→ Server
 | **Радиочастоты 2.4 GHz** | Bluetooth работает в ISM band, понимание интерференции | Базовая физика |
 | **Client-Server модель** | GATT использует client/server для BLE | [[networking-overview]] |
 | **UUID** | Идентификаторы сервисов и характеристик | Общие концепции |
-| **Android разрешения** | Runtime permissions для Bluetooth на Android 12+ | [[android-development]] |
+| **Android разрешения** | Runtime permissions для Bluetooth на Android 12+ | android-development |
 
 ### Для кого этот материал
 

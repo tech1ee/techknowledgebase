@@ -25,8 +25,6 @@ status: published
 level: intermediate
 related:
   - "[[tutorial-rag-chatbot]]"
-  - "[[embeddings-vector-databases]]"
-  - "[[langchain-ecosystem]]"
 ---
 
 # Практикум: Document Q&A с извлечением структурированных данных

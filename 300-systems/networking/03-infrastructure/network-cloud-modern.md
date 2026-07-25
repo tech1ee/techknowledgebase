@@ -3236,9 +3236,9 @@ resource "aws_ce_anomaly_subscription" "network" {
 - [[cloud-platforms-essentials]] - основы облачных платформ
 - [[infrastructure-as-code]] - Terraform, CloudFormation, Pulumi
 - [[network-ip-routing]] - IP маршрутизация и протоколы
-- [[kubernetes-networking]] - сетевая модель Kubernetes
-- [[security-zero-trust]] - Zero Trust архитектура
-- [[devops-observability]] - мониторинг и observability
+- kubernetes-networking - сетевая модель Kubernetes
+- security-zero-trust - Zero Trust архитектура
+- devops-observability - мониторинг и observability
 
 ---
 

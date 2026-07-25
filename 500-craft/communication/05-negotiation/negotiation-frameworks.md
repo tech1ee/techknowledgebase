@@ -579,7 +579,7 @@ Team A needs dedicated QA. Team B needs the only QA person full-time.
 
 ### Эта тема открывает
 - [[stakeholder-negotiation]] — applying to execs/PM
-- [[salary-negotiation]] — personal negotiation
+- salary-negotiation — personal negotiation
 
 ### Связанные навыки
 - [[conflict-resolution]] — negotiation in conflict

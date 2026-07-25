@@ -20,10 +20,6 @@ prerequisites:
   - "[[kmp-architecture-patterns]]"
   - "[[compose-mp-overview]]"
 cs-foundations:
-  - "[[graph-data-structures]]"
-  - "[[stack-data-structure]]"
-  - "[[state-machines-theory]]"
-  - "[[component-lifecycle]]"
 status: published
 reading_time: 39
 difficulty: 5
@@ -43,13 +39,13 @@ next_review:
 
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
-| Compose Basics | UI framework | [[compose-basics]] |
+| Compose Basics | UI framework | compose-basics |
 | KMP Project Structure | Source sets | [[kmp-project-structure]] |
-| kotlinx.serialization | Type-safe routes | [[kotlin-serialization]] |
+| kotlinx.serialization | Type-safe routes | kotlin-serialization |
 | **CS-foundations** | | |
-| Stack (LIFO) | Back stack operations | [[stack-data-structure]] |
-| Graph Traversal | Navigation graph | [[graph-data-structures]] |
-| State Machines | Screen transitions | [[state-machines-theory]] |
+| Stack (LIFO) | Back stack operations | stack-data-structure |
+| Graph Traversal | Navigation graph | graph-data-structures |
+| State Machines | Screen transitions | state-machines-theory |
 
 ---
 
@@ -1019,11 +1015,11 @@ Compose Navigation упрощает mapping, но не eliminates platform setup
 
 | Тема | Почему важно | Где изучить |
 |------|--------------|-------------|
-| Stack (LIFO) | Back stack implementation | [[stack-data-structure]] |
-| Directed Graph | Navigation graph structure | [[graph-data-structures]] |
-| State Machines | Screen transitions model | [[state-machines-theory]] |
-| Tree Traversal | Component hierarchy | [[tree-data-structures]] |
-| Lifecycle Patterns | Component lifecycle | [[component-lifecycle]] |
+| Stack (LIFO) | Back stack implementation | stack-data-structure |
+| Directed Graph | Navigation graph structure | graph-data-structures |
+| State Machines | Screen transitions model | state-machines-theory |
+| Tree Traversal | Component hierarchy | tree-data-structures |
+| Lifecycle Patterns | Component lifecycle | component-lifecycle |
 
 ---
 

@@ -1867,7 +1867,7 @@ fun findFirstOccurrence(arr: IntArray, target: Int): Int {
 
 ← Предыдущая: [[sorting-algorithms|Sorting Algorithms]]
 → Следующая: [[recursion-fundamentals|Recursion Fundamentals]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 
 ---

@@ -1316,10 +1316,10 @@ UserCard(
 
 - [[ios-state-management]] — Глубокое погружение в SwiftUI state management
 - [[android-state-management]] — Детальный разбор Compose state
-- [[kotlin-multiplatform-architecture]] — Архитектура KMP приложений
-- [[reactive-programming-fundamentals]] — Основы реактивного программирования
-- [[combine-vs-rxswift]] — Сравнение реактивных фреймворков iOS
-- [[kotlin-flow-guide]] — Полное руководство по Kotlin Flow
+- kotlin-multiplatform-architecture — Архитектура KMP приложений
+- reactive-programming-fundamentals — Основы реактивного программирования
+- combine-vs-rxswift — Сравнение реактивных фреймворков iOS
+- kotlin-flow-guide — Полное руководство по Kotlin Flow
 
 ---
 

@@ -58,7 +58,7 @@ Andy Grove в *"High Output Management"* (1983) определил output мен
 | Вопрос | Куда идти |
 |--------|-----------|
 | "В чём разница CTO и VP Engineering?" | [[cto-vs-vpe]] |
-| "Стоит ли переходить в менеджмент?" | [[ic-vs-management]] → [[engineer-manager-pendulum]] |
+| "Стоит ли переходить в менеджмент?" | [[ic-vs-management]] → engineer-manager-pendulum |
 | "Как провести первые 90 дней CTO/VPE?" | [[first-90-days]] |
 | "Как проводить 1-on-1?" | [[one-on-one-meetings]] |
 | "Как нанимать инженеров?" | [[hiring-engineers]] → [[interview-process-design]] |
@@ -151,7 +151,7 @@ leadership/
 | [[cto-vs-vpe]] | 🟢 | CTO vs VP Engineering: ключевые различия |
 | [[tech-lead-role]] | 🟢 | Tech Lead: scope, навыки, expectations |
 | [[engineering-manager]] | 🟢 | Engineering Manager: people-focused leadership |
-| [[staff-roles]] | 🟢 | Staff/Principal: IC track (связь с career/) |
+| staff-roles | 🟢 | Staff/Principal: IC track (связь с career/) |
 | [[ic-vs-management]] | 🟢 | Выбор между IC и Management track |
 | [[first-90-days]] | 🟢 | Первые 90 дней в новой роли |
 

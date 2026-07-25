@@ -1340,7 +1340,7 @@ Mitigation:
 
 ### Для DevSecOps
 
-→ [[devsecops]] — Интеграция security в CI/CD
+→ devsecops — Интеграция security в CI/CD
 → [[security-incident-response]] — Что делать, когда угроза реализовалась
 
 ### Инструменты
@@ -1359,7 +1359,7 @@ Mitigation:
 | [[web-security-owasp]] | Конкретные угрозы для веб-приложений |
 | [[security-api-protection]] | Защита API endpoints |
 | [[mobile-security-owasp]] | Угрозы для мобильных приложений |
-| [[devsecops]] | Интеграция threat modeling в CI/CD |
+| devsecops | Интеграция threat modeling в CI/CD |
 | [[authentication-authorization]] | Защита от Spoofing и EoP |
 
 ---

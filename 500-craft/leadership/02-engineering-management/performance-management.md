@@ -740,13 +740,13 @@ AFTER REVIEW CHECKLIST:
 - [[one-on-one-meetings]] — где даётся feedback
 
 ### Следующие шаги
-- [[difficult-conversations]] — hard feedback
+- difficult-conversations — hard feedback
 - [[hiring-engineers]] — performance criteria
 - [[delegation]] — setting expectations
 
 ### Связи с другими разделами
 - [[communication/giving-feedback]] — feedback techniques
-- [[communication/difficult-conversations]] — PIPs, termination
+- difficult-conversations — PIPs, termination
 
 ---
 

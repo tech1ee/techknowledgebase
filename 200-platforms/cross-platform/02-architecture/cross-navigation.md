@@ -1386,10 +1386,10 @@ struct GoodView: View {
 
 - [[ios-navigation]] — Детальное руководство по навигации в iOS
 - [[android-navigation]] — Полное руководство по Android Navigation Component
-- [[swiftui-basics]] — Основы SwiftUI для понимания NavigationStack
-- [[jetpack-compose-basics]] — Основы Compose для понимания NavHost
-- [[kmp-architecture]] — Архитектура Kotlin Multiplatform приложений
-- [[deep-linking-guide]] — Углублённое руководство по deep linking на обеих платформах
+- swiftui-basics — Основы SwiftUI для понимания NavigationStack
+- jetpack-compose-basics — Основы Compose для понимания NavHost
+- kmp-architecture — Архитектура Kotlin Multiplatform приложений
+- deep-linking-guide — Углублённое руководство по deep linking на обеих платформах
 
 ---
 

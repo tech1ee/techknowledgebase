@@ -16,8 +16,6 @@ related:
 cs-foundations:
   - "[[type-systems-theory]]"
   - "[[compilation-pipeline]]"
-  - "[[polymorphism-fundamentals]]"
-  - "[[oop-abstraction-patterns]]"
 status: published
 reading_time: 53
 difficulty: 3
@@ -40,7 +38,7 @@ next_review:
 | **KMP Project Structure** | Понимание source sets и targets | [[kmp-project-structure]] |
 | **Kotlin basics** | Классы, функции, интерфейсы | [[kotlin-overview]] |
 | **Type systems** | Понимание type checking и contracts | [[type-systems-theory]] |
-| **Polymorphism** | Как разные реализации подходят под один интерфейс | [[polymorphism-fundamentals]] |
+| **Polymorphism** | Как разные реализации подходят под один интерфейс | polymorphism-fundamentals |
 
 ---
 
@@ -201,7 +199,7 @@ actual typealias AtomicInt = java.util.concurrent.atomic.AtomicInteger
 2. `AtomicInteger` имеет методы `get()` и `incrementAndGet()`
 3. Type system подтверждает **structural compatibility**
 
-> **CS-фундамент:** Детали в [[type-systems-theory]] (contracts, structural typing) и [[polymorphism-fundamentals]] (compile-time vs runtime dispatch).
+> **CS-фундамент:** Детали в [[type-systems-theory]] (contracts, structural typing) и polymorphism-fundamentals (compile-time vs runtime dispatch).
 
 ---
 
@@ -958,9 +956,9 @@ fun getPlatform(): String = getPlatformImpl().ifEmpty { "Unknown" }
 | Концепция | Материал | Почему важно |
 |-----------|----------|--------------|
 | Type Systems | [[type-systems-theory]] | Contracts, structural compatibility |
-| Polymorphism | [[polymorphism-fundamentals]] | Compile-time vs runtime dispatch |
+| Polymorphism | polymorphism-fundamentals | Compile-time vs runtime dispatch |
 | Compilation | [[compilation-pipeline]] | Per-target code generation |
-| Abstraction | [[oop-abstraction-patterns]] | Interface vs implementation |
+| Abstraction | oop-abstraction-patterns | Interface vs implementation |
 
 ---
 

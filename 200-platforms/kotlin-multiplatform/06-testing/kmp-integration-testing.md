@@ -16,11 +16,6 @@ prerequisites:
   - "[[kmp-testing-strategies]]"
   - "[[kmp-ktor-networking]]"
 cs-foundations:
-  - "[[integration-testing-theory]]"
-  - "[[test-doubles-patterns]]"
-  - "[[database-testing-strategies]]"
-  - "[[http-mocking-patterns]]"
-  - "[[test-isolation-principles]]"
 related:
   - [kmp-testing-strategies]]
   - "[[kmp-unit-testing]]"
@@ -48,9 +43,9 @@ next_review:
 | SQLDelight | Понимать что тестируем | [[kmp-sqldelight-database]] |
 | kotlin.test | Базовые assertions | kotlin.test docs |
 | runTest | Тестирование корутин | kotlinx-coroutines-test |
-| Integration Testing Theory | Границы интеграции | [[integration-testing-theory]] |
-| Test Doubles | Fake vs Mock vs Stub | [[test-doubles-patterns]] |
-| Database Testing | In-memory strategies | [[database-testing-strategies]] |
+| Integration Testing Theory | Границы интеграции | integration-testing-theory |
+| Test Doubles | Fake vs Mock vs Stub | test-doubles-patterns |
+| Database Testing | In-memory strategies | database-testing-strategies |
 
 ## Терминология
 

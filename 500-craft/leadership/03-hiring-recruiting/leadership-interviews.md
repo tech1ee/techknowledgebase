@@ -716,7 +716,7 @@ ADDITIONAL:
 - [[cto-vs-vpe]] — role clarity
 
 ### Связи с другими разделами
-- [[career/interview/leadership]] — candidate perspective
+- leadership — candidate perspective
 - [[communication-moc]] — communication assessment
 
 ---

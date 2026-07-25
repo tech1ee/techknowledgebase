@@ -978,7 +978,7 @@ Weak anchor легко сдвигается. Другая сторона буд�
 - [[active-listening]] — слушать чтобы понять interests
 
 ### Эта тема открывает (изучить ПОСЛЕ)
-- [[salary-negotiation]] — специализация для career
+- salary-negotiation — специализация для career
 - [[stakeholder-negotiation]] — работа с руководством
 
 ### Связанные навыки

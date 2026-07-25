@@ -549,7 +549,7 @@ newInterval = [4,8]
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Сортировка** | Почти все interval алгоритмы начинаются с сортировки | [[sorting-algorithms]] |
-| **Heap / Priority Queue** | Для Meeting Rooms II и scheduling задач | [[heaps]] |
+| **Heap / Priority Queue** | Для Meeting Rooms II и scheduling задач | heaps |
 | **Two Pointers** | Для interval intersection | [[two-pointers-pattern]] |
 | **Big O нотация** | O(n log n) из-за сортировки | [[big-o-complexity]] |
 | **CS: Comparator** | Сортировка по start vs по end — разные результаты | Основы сортировки |

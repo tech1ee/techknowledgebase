@@ -673,7 +673,7 @@ Shadow map рендерится с perspective-less ortho — все парал�
 
 [[frustum-culling]] — extraction of frustum planes from MVP for culling.
 
-[[shadow-mapping-on-mobile]] — ortho matrices для directional shadow, perspective для spotlight.
+shadow-mapping-on-mobile — ortho matrices для directional shadow, perspective для spotlight.
 
 ---
 
@@ -768,7 +768,7 @@ Perspective без far plane clipping, `far → ∞`. Матрица элега�
 
 | Направление | Куда | Зачем |
 |---|---|---|
-| Следующий модуль | [[android-graphics-3d-moc#Модуль M2]] | M1 закрыт, переходим к GPU-архитектуре и rendering pipeline |
+| Следующий модуль | android-graphics-3d-moc#Модуль M2 | M1 закрыт, переходим к GPU-архитектуре и rendering pipeline |
 | Z-буфер глубже | [[z-buffer-and-depth-testing]] | Precision issues, z-fighting, early-Z, reverse-Z implementation |
 | Весь pipeline | [[rendering-pipeline-overview]] | Vertex → rasterization → fragment во всех деталях |
 | AR projection | [[arcore-fundamentals]] | Как ARCore даёт projection matrix из реальной камеры |

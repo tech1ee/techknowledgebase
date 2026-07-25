@@ -19,12 +19,7 @@ tags:
   - level/intermediate
 cs-foundations: [state-machines, event-driven-programming, object-lifecycle]
 related:
-  - "[[ios-view-hierarchy]]"
-  - "[[ios-memory-management]]"
-  - "[[swiftui-view-lifecycle]]"
   - "[[android-activity-lifecycle]]"
-  - "[[ios-navigation-patterns]]"
-  - "[[ios-container-view-controllers]]"
 prerequisites:
   - "[[ios-overview]]"
   - "[[ios-uikit-fundamentals]]"
@@ -98,9 +93,9 @@ UIViewController lifecycle формально описывается как де
 
 ### Связь с CS-фундаментом
 
-- [[state-machines]] — формальная модель конечных автоматов, применимая к lifecycle
-- [[object-lifecycle]] — общие паттерны управления жизненным циклом объектов
-- [[event-driven-programming]] — событийная модель обработки lifecycle callbacks
+- state-machines — формальная модель конечных автоматов, применимая к lifecycle
+- object-lifecycle — общие паттерны управления жизненным циклом объектов
+- event-driven-programming — событийная модель обработки lifecycle callbacks
 
 ---
 
@@ -1786,18 +1781,18 @@ override func viewDidLayoutSubviews() {
 
 ## Связанные темы
 
-- [[ios-view-hierarchy]] — как устроена иерархия view, responder chain
-- [[ios-memory-management]] — ARC, retain cycles, weak/unowned
-- [[swiftui-view-lifecycle]] — onAppear, onDisappear, task в SwiftUI
+- ios-view-hierarchy — как устроена иерархия view, responder chain
+- ios-memory-management — ARC, retain cycles, weak/unowned
+- swiftui-view-lifecycle — onAppear, onDisappear, task в SwiftUI
 - [[android-activity-lifecycle]] — сравнение с Android: onCreate, onStart, onResume
-- [[ios-navigation-patterns]] — navigation controller, tab bar controller lifecycle
-- [[ios-container-view-controllers]] — addChild, willMove, didMove
-- [[ios-state-restoration]] — сохранение и восстановление состояния экрана
-- [[ios-scene-lifecycle]] — scene delegate, UISceneSession (iOS 13+)
-- [[ios-app-lifecycle]] — application delegate, app states
-- [[ios-auto-layout]] — constraints, layout engine, updateConstraints
-- [[ios-animation-lifecycle]] — когда и где запускать анимации
-- [[combine-framework]] — реактивная работа с lifecycle events
+- ios-navigation-patterns — navigation controller, tab bar controller lifecycle
+- ios-container-view-controllers — addChild, willMove, didMove
+- ios-state-restoration — сохранение и восстановление состояния экрана
+- ios-scene-lifecycle — scene delegate, UISceneSession (iOS 13+)
+- ios-app-lifecycle — application delegate, app states
+- ios-auto-layout — constraints, layout engine, updateConstraints
+- ios-animation-lifecycle — когда и где запускать анимации
+- combine-framework — реактивная работа с lifecycle events
 - [[ios-performance-profiling]] — Instruments, Time Profiler, Allocations
 
 ---
@@ -1823,17 +1818,17 @@ override func viewDidLayoutSubviews() {
 
 ## Связь с другими темами
 
-- **[[ios-view-hierarchy]]** — Иерархия view напрямую связана с lifecycle: loadView() создаёт корневой view, viewDidLoad() подключает subviews, а viewDidLayoutSubviews() финализирует их размеры. Понимание responder chain и view tree необходимо для правильного управления событиями на каждом этапе lifecycle. Ошибки в иерархии view часто проявляются именно через нарушения lifecycle.
+- **ios-view-hierarchy** — Иерархия view напрямую связана с lifecycle: loadView() создаёт корневой view, viewDidLoad() подключает subviews, а viewDidLayoutSubviews() финализирует их размеры. Понимание responder chain и view tree необходимо для правильного управления событиями на каждом этапе lifecycle. Ошибки в иерархии view часто проявляются именно через нарушения lifecycle.
 
-- **[[ios-memory-management]]** — ARC, retain cycles и weak/unowned ссылки критически важны в контексте lifecycle: closures в viewDidLoad без [weak self] создают утечки, таймеры без invalidate в viewDidDisappear удерживают view controller в памяти, а отсутствие вызова deinit — главный индикатор retain cycle. Правильная работа с памятью на каждом этапе lifecycle предотвращает до 85% утечек.
+- **ios-memory-management** — ARC, retain cycles и weak/unowned ссылки критически важны в контексте lifecycle: closures в viewDidLoad без [weak self] создают утечки, таймеры без invalidate в viewDidDisappear удерживают view controller в памяти, а отсутствие вызова deinit — главный индикатор retain cycle. Правильная работа с памятью на каждом этапе lifecycle предотвращает до 85% утечек.
 
-- **[[swiftui-view-lifecycle]]** — SwiftUI использует принципиально другую модель: onAppear/onDisappear вместо viewWillAppear/viewDidDisappear, .task для автоматической отмены async-операций, и декларативное управление состоянием через @State/@StateObject. Сравнение двух подходов помогает выбрать правильные паттерны при работе с гибридными UIKit+SwiftUI приложениями.
+- **swiftui-view-lifecycle** — SwiftUI использует принципиально другую модель: onAppear/onDisappear вместо viewWillAppear/viewDidDisappear, .task для автоматической отмены async-операций, и декларативное управление состоянием через @State/@StateObject. Сравнение двух подходов помогает выбрать правильные паттерны при работе с гибридными UIKit+SwiftUI приложениями.
 
 - **[[android-activity-lifecycle]]** — Android Activity lifecycle (onCreate, onStart, onResume, onPause, onStop, onDestroy) имеет прямые аналогии с UIViewController, но с важными отличиями: Android может уничтожить Activity при нехватке памяти, требуя сохранения состояния в onSaveInstanceState. Понимание обеих платформ углубляет знание архитектурных решений в mobile lifecycle management.
 
-- **[[ios-navigation-patterns]]** — Navigation controller и tab bar controller имеют собственные lifecycle-паттерны: push вызывает viewWillDisappear у текущего VC, pop вызывает viewWillAppear у предыдущего. Presentation style (.fullScreen vs .pageSheet) влияет на то, получит ли presenting VC события disappear. Эти нюансы критичны для корректного обновления данных при навигации.
+- **ios-navigation-patterns** — Navigation controller и tab bar controller имеют собственные lifecycle-паттерны: push вызывает viewWillDisappear у текущего VC, pop вызывает viewWillAppear у предыдущего. Presentation style (.fullScreen vs .pageSheet) влияет на то, получит ли presenting VC события disappear. Эти нюансы критичны для корректного обновления данных при навигации.
 
-- **[[ios-container-view-controllers]]** — Контейнерные view controllers (addChild, willMove, didMove) расширяют lifecycle дочерними событиями: правильный порядок вызовов addChild → addSubview → didMove(toParent:) гарантирует корректную передачу lifecycle-событий от родителя к дочернему VC. Нарушение этого порядка — частая причина багов с appear/disappear.
+- **ios-container-view-controllers** — Контейнерные view controllers (addChild, willMove, didMove) расширяют lifecycle дочерними событиями: правильный порядок вызовов addChild → addSubview → didMove(toParent:) гарантирует корректную передачу lifecycle-событий от родителя к дочернему VC. Нарушение этого порядка — частая причина багов с appear/disappear.
 
 ---
 

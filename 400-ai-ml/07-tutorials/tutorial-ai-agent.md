@@ -26,8 +26,6 @@ status: published
 level: intermediate
 related:
   - "[[ai-agents-advanced]]"
-  - "[[prompt-engineering-guide]]"
-  - "[[langchain-ecosystem]]"
 ---
 
 # Практикум: Создаем AI Agent с инструментами

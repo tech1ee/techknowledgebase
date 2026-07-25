@@ -765,7 +765,7 @@ Original: "Нужно внедрить новую систему монитор�
 
 ### Эта тема открывает
 - [[stakeholder-negotiation]] — адаптация под stakeholders
-- [[cross-cultural-communication]] — culture накладывается на DISC
+- cross-cultural-communication — culture накладывается на DISC
 
 ### Связанные навыки
 - [[giving-feedback]] — feedback адаптируется по стилю

@@ -494,7 +494,7 @@ BFS найдёт кратчайший путь сразу — первый ра�
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Графы** | DFS/BFS — алгоритмы обхода графов | [[graphs]] |
-| **Деревья** | Tree traversals — частный случай DFS/BFS | [[trees]] |
+| **Деревья** | Tree traversals — частный случай DFS/BFS | trees |
 | **Стек и очередь** | DFS = Stack, BFS = Queue | [[stacks-queues]] |
 | **Рекурсия** | Рекурсивный DFS = implicit stack | [[recursion-fundamentals]] |
 | **CS: Adjacency List/Matrix** | Способы представления графов | Теория графов |

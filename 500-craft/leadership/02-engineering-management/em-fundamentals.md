@@ -615,7 +615,7 @@ EM так занят командой, что не развивает собст
 
 ### Связи с другими разделами
 - [[communication/giving-feedback]] — техники feedback
-- [[communication/difficult-conversations]] — сложные разговоры
+- difficult-conversations — сложные разговоры
 - [[career-moc]] — карьерное развитие
 
 ---

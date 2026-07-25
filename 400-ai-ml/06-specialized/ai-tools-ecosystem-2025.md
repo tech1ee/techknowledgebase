@@ -22,7 +22,6 @@ level: intermediate
 related:
   - "[[agent-frameworks-comparison]]"
   - "[[ai-observability-monitoring]]"
-  - "[[langchain-ecosystem]]"
 ---
 
 # AI Tools Ecosystem 2025: Полный справочник

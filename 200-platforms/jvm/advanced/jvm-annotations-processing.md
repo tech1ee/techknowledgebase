@@ -51,7 +51,7 @@ related:
 | **Reflection API** | Понимание runtime анализа классов | [[jvm-reflection-api]] |
 | **Компилятор javac** | Понимание процесса компиляции | [[jvm-basics-history]] |
 | **Generics** | Типы в аннотациях используют generics | Java Generics Tutorial |
-| **Build tools** | Maven/Gradle для интеграции | [[maven-gradle-basics]] |
+| **Build tools** | Maven/Gradle для интеграции | maven-gradle-basics |
 
 ---
 

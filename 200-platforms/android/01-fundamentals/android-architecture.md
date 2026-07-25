@@ -63,8 +63,8 @@ Android — это не просто "Linux с Java". Это глубоко мо
 |------|-------------|-------------|
 | Процессы и потоки | Zygote использует fork(), каждое приложение = процесс | [[os-processes-threads]] |
 | Виртуальная память | Copy-on-Write объясняет, как Zygote экономит RAM | [[os-memory-management]] |
-| **CS: Process lifecycle** | Android управляет процессами как ОС | [[cs-operating-systems]] |
-| **CS: IPC mechanisms** | Binder — это межпроцессная коммуникация | [[cs-ipc-mechanisms]] |
+| **CS: Process lifecycle** | Android управляет процессами как ОС | cs-operating-systems |
+| **CS: IPC mechanisms** | Binder — это межпроцессная коммуникация | cs-ipc-mechanisms |
 | JVM basics | ART — это альтернативная реализация VM | [[jvm-basics-history]] |
 | Activity lifecycle | Следствие архитектуры процессов | [[android-activity-lifecycle]] |
 

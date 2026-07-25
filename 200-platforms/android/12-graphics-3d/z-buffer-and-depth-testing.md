@@ -307,7 +307,7 @@ void main() {
 
 ### Infinite far reverse-Z
 
-Объединяя [[projections-perspective-orthographic#Infinite far plane]] и reverse-Z:
+Объединяя projections-perspective-orthographic#Infinite far plane и reverse-Z:
 
 ```
 | f/aspect  0  0   0     |
@@ -512,7 +512,7 @@ Depth of field (bokeh blur) — depth determines blur radius. Motion blur — pe
 [[projections-perspective-orthographic]] — откуда берётся z_ndc.
 [[rendering-pipeline-overview]] — где в pipeline depth test.
 [[tile-based-rendering-mobile]] — memoryless depth attachment.
-[[shadow-mapping-on-mobile]] — применение z-buffer для shadows.
+shadow-mapping-on-mobile — применение z-buffer для shadows.
 [[overdraw-and-blending-cost]] — early-Z как способ снижения overdraw cost.
 
 ---
@@ -566,7 +566,7 @@ D32_SFLOAT для main depth attachment (23-bit mantissa float) + reverse-Z conv
 |---|---|
 | Проекции | [[projections-perspective-orthographic]] |
 | Pipeline stages | [[rendering-pipeline-overview]] |
-| Shadow mapping | [[shadow-mapping-on-mobile]] |
+| Shadow mapping | shadow-mapping-on-mobile |
 | Overdraw | [[overdraw-and-blending-cost]] |
 
 ---

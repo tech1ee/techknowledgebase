@@ -439,7 +439,7 @@ fwidth(x) // abs(dFdx) + abs(dFdy)
 
 Standard: `if/else`, `for`, `while`, `break`, `continue`, `return`, `discard`.
 
-**Warning:** branching может вызывать warp divergence — penalty. Preference branchless (см. [[gpu-architecture-fundamentals#Divergence penalty]]):
+**Warning:** branching может вызывать warp divergence — penalty. Preference branchless (см. gpu-architecture-fundamentals#Divergence penalty):
 
 ```glsl
 // Bad: divergent

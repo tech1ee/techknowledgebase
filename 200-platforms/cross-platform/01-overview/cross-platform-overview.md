@@ -534,10 +534,10 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 
 | № | Файл | Ключевые темы | Критичность |
 |---|------|---------------|-------------|
-| 01 | [[01-memory-management]] | ARC vs GC, retain cycles, weak references | ⭐⭐⭐ Критично |
-| 02 | [[02-lifecycle]] | ViewController vs Activity, Fragment, восстановление состояния | ⭐⭐⭐ Критично |
-| 03 | [[03-async-concurrency]] | async/await vs coroutines, Combine vs Flow, threading | ⭐⭐⭐ Критично |
-| 04 | [[04-data-types]] | struct vs class, enum, optionals, generics | ⭐⭐⭐ Критично |
+| 01 | 01-memory-management | ARC vs GC, retain cycles, weak references | ⭐⭐⭐ Критично |
+| 02 | 02-lifecycle | ViewController vs Activity, Fragment, восстановление состояния | ⭐⭐⭐ Критично |
+| 03 | 03-async-concurrency | async/await vs coroutines, Combine vs Flow, threading | ⭐⭐⭐ Критично |
+| 04 | 04-data-types | struct vs class, enum, optionals, generics | ⭐⭐⭐ Критично |
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -573,14 +573,14 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 
 | № | Файл | Ключевые темы | Сложность |
 |---|------|---------------|-----------|
-| 05 | [[05-declarative-ui]] | SwiftUI vs Compose, state, modifiers | Средняя |
-| 06 | [[06-legacy-ui]] | UIKit vs Views, XML, Interface Builder | Средняя |
-| 07 | [[07-navigation]] | NavigationStack, NavController, deep links | Высокая |
-| 08 | [[08-architecture-patterns]] | MVVM, MVI, Clean Architecture | Высокая |
-| 09 | [[09-state-management]] | @State, StateFlow, Redux patterns | Высокая |
-| 10 | [[10-animations]] | Core Animation, Compose animations, Lottie | Средняя |
-| 11 | [[11-accessibility]] | VoiceOver, TalkBack, Dynamic Type | Средняя |
-| 12 | [[12-theming]] | Assets, Material You, Dark mode | Низкая |
+| 05 | 05-declarative-ui | SwiftUI vs Compose, state, modifiers | Средняя |
+| 06 | 06-legacy-ui | UIKit vs Views, XML, Interface Builder | Средняя |
+| 07 | 07-navigation | NavigationStack, NavController, deep links | Высокая |
+| 08 | 08-architecture-patterns | MVVM, MVI, Clean Architecture | Высокая |
+| 09 | 09-state-management | @State, StateFlow, Redux patterns | Высокая |
+| 10 | 10-animations | Core Animation, Compose animations, Lottie | Средняя |
+| 11 | 11-accessibility | VoiceOver, TalkBack, Dynamic Type | Средняя |
+| 12 | 12-theming | Assets, Material You, Dark mode | Низкая |
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -607,14 +607,14 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 
 | № | Файл | Ключевые темы | Для KMP |
 |---|------|---------------|---------|
-| 13 | [[13-networking]] | URLSession vs OkHttp, Ktor | ✅ Ktor |
-| 14 | [[14-database]] | Core Data vs Room, SQLDelight | ✅ SQLDelight |
-| 15 | [[15-dependency-injection]] | Swinject vs Hilt, Koin | ✅ Koin |
-| 16 | [[16-testing]] | XCTest vs JUnit, UI tests | ✅ kotlin.test |
-| 17 | [[17-build-systems]] | Xcode vs Gradle, SPM | ✅ Gradle KMP |
-| 18 | [[18-project-structure]] | Targets, modules, KMP structure | ✅ KMP |
-| 19 | [[19-debugging]] | LLDB, Android Studio, logging | ⚠️ Частично |
-| 20 | [[20-performance]] | Instruments, Profiler, benchmarks | ⚠️ Частично |
+| 13 | 13-networking | URLSession vs OkHttp, Ktor | ✅ Ktor |
+| 14 | 14-database | Core Data vs Room, SQLDelight | ✅ SQLDelight |
+| 15 | 15-dependency-injection | Swinject vs Hilt, Koin | ✅ Koin |
+| 16 | 16-testing | XCTest vs JUnit, UI tests | ✅ kotlin.test |
+| 17 | 17-build-systems | Xcode vs Gradle, SPM | ✅ Gradle KMP |
+| 18 | 18-project-structure | Targets, modules, KMP structure | ✅ KMP |
+| 19 | 19-debugging | LLDB, Android Studio, logging | ⚠️ Частично |
+| 20 | 20-performance | Instruments, Profiler, benchmarks | ⚠️ Частично |
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -648,10 +648,10 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 
 | № | Файл | Ключевые темы | Когда изучать |
 |---|------|---------------|---------------|
-| 21 | [[21-platform-apis]] | HealthKit/Fit, AR, ML | При необходимости |
-| 22 | [[22-background-processing]] | Background refresh, WorkManager | При работе с background |
-| 23 | [[23-app-distribution]] | App Store, Play Store, CI/CD | Перед релизом |
-| 24 | [[24-security]] | Keychain/Keystore, biometrics | При работе с security |
+| 21 | 21-platform-apis | HealthKit/Fit, AR, ML | При необходимости |
+| 22 | 22-background-processing | Background refresh, WorkManager | При работе с background |
+| 23 | 23-app-distribution | App Store, Play Store, CI/CD | Перед релизом |
+| 24 | 24-security | Keychain/Keystore, biometrics | При работе с security |
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐

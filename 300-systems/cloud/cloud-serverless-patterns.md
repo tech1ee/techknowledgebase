@@ -16,7 +16,6 @@ tags:
 related:
   - "[[cloud-overview]]"
   - "[[cloud-aws-core-services]]"
-  - "[[architecture-event-driven]]"
 prerequisites:
   - "[[cloud-platforms-essentials]]"
   - "[[cloud-aws-core-services]]"
@@ -69,7 +68,7 @@ Event Source → Trigger → Function Instance → Response
 | Auto-scaling от 0 | Stateless → внешнее хранение состояния |
 | Быстрый time-to-market | Сложная отладка и мониторинг |
 
-> **См. также**: [[cloud-aws-core-services]] — AWS Lambda, [[architecture-event-driven]] — event-driven architecture
+> **См. также**: [[cloud-aws-core-services]] — AWS Lambda, architecture-event-driven — event-driven architecture
 
 ---
 
@@ -437,7 +436,7 @@ functions:
 
 - [[cloud-overview]] — карта раздела
 - [[cloud-aws-core-services]] — AWS Lambda детали
-- [[architecture-event-driven]] — event-driven архитектура
+- architecture-event-driven — event-driven архитектура
 - [[architecture-distributed-systems]] — Saga pattern
 
 ---

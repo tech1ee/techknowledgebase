@@ -26,7 +26,7 @@ next_review:
 
 > **Уровень:** Средний → Продвинутый
 > **Время изучения:** 6-8 часов
-> **Связанные материалы:** [[postgresql-deep-dive]], [[mysql-advanced]], [[sqlite-mobile]]
+> **Связанные материалы:** postgresql-deep-dive, mysql-advanced, sqlite-mobile
 
 ---
 
@@ -35,7 +35,7 @@ next_review:
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Основы баз данных** | Понимание что такое таблицы, ключи, индексы | [[databases-fundamentals-complete]] |
-| **Базовый SQL** | SELECT, INSERT, UPDATE, DELETE, JOIN | [[sql-fundamentals]] |
+| **Базовый SQL** | SELECT, INSERT, UPDATE, DELETE, JOIN | sql-fundamentals |
 | **ACID и транзакции** | Понимание атомарности и изоляции | [[databases-fundamentals-complete]] |
 | **Linux basics** | PostgreSQL/MySQL работают на Linux серверах | Любой курс по Linux |
 

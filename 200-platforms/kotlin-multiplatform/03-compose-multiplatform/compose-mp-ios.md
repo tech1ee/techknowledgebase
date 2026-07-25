@@ -21,10 +21,6 @@ prerequisites:
   - "[[compose-mp-overview]]"
   - "[[kmp-ios-deep-dive]]"
 cs-foundations:
-  - "[[graphics-apis-fundamentals]]"
-  - "[[native-code-interop]]"
-  - "[[rendering-pipelines]]"
-  - "[[accessibility-fundamentals]]"
 status: published
 reading_time: 39
 difficulty: 5
@@ -48,9 +44,9 @@ next_review:
 | Swift/SwiftUI Basics | iOS interop | [Swift.org](https://swift.org/) |
 | KMP iOS Integration | Настройка iOS target | [[kmp-ios-deep-dive]] |
 | Xcode | iOS development tools | [Xcode](https://developer.apple.com/xcode/) |
-| **CS: Graphics APIs** | Понять Metal API | [[graphics-apis-fundamentals]] |
-| **CS: Native Interop** | FFI между Kotlin и Swift | [[native-code-interop]] |
-| **CS: Accessibility** | VoiceOver, assistive tech | [[accessibility-fundamentals]] |
+| **CS: Graphics APIs** | Понять Metal API | graphics-apis-fundamentals |
+| **CS: Native Interop** | FFI между Kotlin и Swift | native-code-interop |
+| **CS: Accessibility** | VoiceOver, assistive tech | accessibility-fundamentals |
 
 ---
 
@@ -927,12 +923,12 @@ Semantic tree из Compose синхронизируется с iOS accessibility
 
 | Концепция | Зачем изучать | Где применяется |
 |-----------|--------------|-----------------|
-| [[graphics-apis-fundamentals]] | Понять Metal API | Rendering через GPU |
-| [[native-code-interop]] | FFI между языками | Kotlin ↔ Swift/Obj-C |
-| [[rendering-pipelines]] | GPU rendering | Skia → Metal → Display |
-| [[accessibility-fundamentals]] | Assistive technologies | VoiceOver, semantic tree |
-| [[touch-event-handling]] | iOS touch system | Gesture recognition |
-| [[memory-management-arc]] | Apple ARC | Kotlin/Native ↔ iOS |
+| graphics-apis-fundamentals | Понять Metal API | Rendering через GPU |
+| native-code-interop | FFI между языками | Kotlin ↔ Swift/Obj-C |
+| rendering-pipelines | GPU rendering | Skia → Metal → Display |
+| accessibility-fundamentals | Assistive technologies | VoiceOver, semantic tree |
+| touch-event-handling | iOS touch system | Gesture recognition |
+| memory-management-arc | Apple ARC | Kotlin/Native ↔ iOS |
 
 ---
 

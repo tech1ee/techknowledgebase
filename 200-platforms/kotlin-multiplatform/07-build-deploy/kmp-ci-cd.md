@@ -45,7 +45,7 @@ next_review:
 | Gradle | KMP билд система | [[kmp-gradle-deep-dive]] |
 | KMP Testing | Что тестируем | [[kmp-testing-strategies]] |
 | iOS/Android signing | Подписание приложений | Platform docs |
-| **CS: Pipeline Architecture** | Оптимизация CI/CD | [[cs-ci-pipelines]] |
+| **CS: Pipeline Architecture** | Оптимизация CI/CD | cs-ci-pipelines |
 
 ## Терминология
 

@@ -90,7 +90,7 @@ Auto Layout основан на алгоритме Cassowary (Badros, Borning & 
 
 - [[ios-view-rendering]] — render pipeline: от layoutSubviews() до GPU compositing
 - [[ios-swiftui-vs-uikit]] — сравнение императивного и декларативного подходов
-- [[android-view-system]] — аналогичная View-based система в Android
+- android-view-system — аналогичная View-based система в Android
 
 ---
 
@@ -1482,18 +1482,18 @@ extension GestureViewController: UIGestureRecognizerDelegate {
 ```
 ## Связанные темы
 
-- [[ios-swiftui-basics]] - Сравнение декларативного SwiftUI подхода
-- [[ios-uikit-advanced]] - Advanced UIKit: custom transitions, animations
-- [[ios-autolayout-debugging]] - Debugging constraints conflicts
-- [[ios-core-animation]] - CALayer и Core Animation framework
-- [[ios-uitableview-collectionview]] - Специализированные UIScrollView subclasses
-- [[ios-custom-drawing]] - Core Graphics и custom draw(_:)
+- ios-swiftui-basics - Сравнение декларативного SwiftUI подхода
+- ios-uikit-advanced - Advanced UIKit: custom transitions, animations
+- ios-autolayout-debugging - Debugging constraints conflicts
+- ios-core-animation - CALayer и Core Animation framework
+- ios-uitableview-collectionview - Специализированные UIScrollView subclasses
+- ios-custom-drawing - Core Graphics и custom draw(_:)
 - [[ios-viewcontroller-lifecycle]] - Жизненный цикл UIViewController
-- [[ios-interface-builder]] - XIB и Storyboards
-- [[ios-size-classes]] - Adaptive layout для iPad/iPhone
-- [[ios-accessibility-uikit]] - VoiceOver и accessibility в UIKit
-- [[android-view-system]] - Сравнение с Android View System
-- [[react-native-bridge]] - Интеграция UIKit с React Native
+- ios-interface-builder - XIB и Storyboards
+- ios-size-classes - Adaptive layout для iPad/iPhone
+- ios-accessibility-uikit - VoiceOver и accessibility в UIKit
+- android-view-system - Сравнение с Android View System
+- react-native-bridge - Интеграция UIKit с React Native
 
 ---
 

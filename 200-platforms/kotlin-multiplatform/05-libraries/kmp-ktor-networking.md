@@ -20,10 +20,6 @@ prerequisites:
   - "[[kmp-kotlinx-libraries]]"
   - "[[kotlin-coroutines]]"
 cs-foundations:
-  - "[[http-protocol-fundamentals]]"
-  - "[[async-io-models]]"
-  - "[[connection-pooling]]"
-  - "[[retry-strategies]]"
 status: published
 reading_time: 49
 difficulty: 5
@@ -43,11 +39,11 @@ next_review:
 
 | Тема | Зачем нужно | Где изучить | CS-фундамент |
 |------|-------------|-------------|--------------|
-| Kotlin Coroutines | Ktor async-first | [[kotlin-coroutines]] | [[async-io-models]] |
-| HTTP основы | REST, status codes | MDN Web Docs | [[http-protocol-fundamentals]] |
-| kotlinx.serialization | JSON parsing | [[kmp-kotlinx-libraries]] | [[serialization-theory]] |
+| Kotlin Coroutines | Ktor async-first | [[kotlin-coroutines]] | async-io-models |
+| HTTP основы | REST, status codes | MDN Web Docs | http-protocol-fundamentals |
+| kotlinx.serialization | JSON parsing | [[kmp-kotlinx-libraries]] | serialization-theory |
 | KMP структура | Source sets | [[kmp-project-structure]] | — |
-| Сетевые концепции | Pooling, retry | — | [[connection-pooling]], [[retry-strategies]] |
+| Сетевые концепции | Pooling, retry | — | connection-pooling, retry-strategies |
 
 ---
 
@@ -1193,11 +1189,11 @@ class UserApi(private val client: HttpClient) {
 
 | Концепция | Связь с Ktor | Где углубить |
 |-----------|--------------|--------------|
-| [[http-protocol-fundamentals]] | REST, status codes, headers | RFC 7230-7235 |
-| [[async-io-models]] | Suspend functions, non-blocking I/O | kotlinx-io internals |
-| [[connection-pooling]] | HttpClient reuse, keep-alive | OkHttp Connection Pool |
-| [[retry-strategies]] | Exponential backoff, jitter | AWS architecture blog |
-| [[serialization-theory]] | ContentNegotiation, JSON | kotlinx.serialization docs |
+| http-protocol-fundamentals | REST, status codes, headers | RFC 7230-7235 |
+| async-io-models | Suspend functions, non-blocking I/O | kotlinx-io internals |
+| connection-pooling | HttpClient reuse, keep-alive | OkHttp Connection Pool |
+| retry-strategies | Exponential backoff, jitter | AWS architecture blog |
+| serialization-theory | ContentNegotiation, JSON | kotlinx.serialization docs |
 
 ---
 

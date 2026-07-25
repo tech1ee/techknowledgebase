@@ -2216,7 +2216,7 @@ chain.invoke(
 - [[embeddings-complete-guide]] - Embeddings модели и fine-tuning
 - [[vector-databases-guide]] - Детальное сравнение vector databases
 - [[ai-observability-monitoring]] - Мониторинг AI систем
-- [[langchain-masterclass]] - Глубокое погружение в LangChain
+- langchain-masterclass - Глубокое погружение в LangChain
 
 ---
 

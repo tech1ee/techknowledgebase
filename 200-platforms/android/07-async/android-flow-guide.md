@@ -108,7 +108,7 @@ Google полностью перешёл на Flow как рекомендуем
 
 > Kotlin Flow реализует **operator fusion**: цепочка `flowOn(Dispatchers.IO).flowOn(Dispatchers.Default)` не создаёт два переключения контекста — только последний `flowOn` определяет dispatcher для upstream. Это аналог **stream fusion** из функционального программирования (Coutts et al., 2007, *"Stream Fusion: From Lists to Streams to Nothing at All"*).
 
-> **Связь**: Reactive Streams → [[android-rxjava]], Observer Pattern → [[design-patterns-behavioral]], LiveData → [[android-state-management]], Flow API → [[kotlin-flow]]
+> **Связь**: Reactive Streams → [[android-rxjava]], Observer Pattern → design-patterns-behavioral, LiveData → [[android-state-management]], Flow API → [[kotlin-flow]]
 
 ---
 

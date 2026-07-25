@@ -20,7 +20,6 @@ related:
   - "[[jvm-gc-tuning]]"
 prerequisites:
   - "[[os-processes-threads]]"
-  - "[[data-structures-fundamentals]]"
 reading_time: 50
 difficulty: 7
 study_status: not_started

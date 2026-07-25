@@ -509,7 +509,7 @@ Before shipping MVP:
 
 ## Источники
 
-См. [[android-graphics-3d-moc#Источники и первичные материалы]].
+См. android-graphics-3d-moc#Источники и первичные материалы.
 
 ---
 

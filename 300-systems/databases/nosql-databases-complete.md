@@ -33,9 +33,9 @@ next_review:
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Основы баз данных** | Понимание SQL, ACID, ключи, индексы | [[databases-fundamentals-complete]] |
-| **JSON** | Document DBs хранят данные в JSON-like формате | [[json-basics]] |
+| **JSON** | Document DBs хранят данные в JSON-like формате | json-basics |
 | **CAP теорема** | NoSQL часто жертвует C ради A и P | [[databases-fundamentals-complete]] |
-| **Распределённые системы** | NoSQL часто distributed by design | [[distributed-systems-basics]] |
+| **Распределённые системы** | NoSQL часто distributed by design | distributed-systems-basics |
 
 ### Для кого этот материал
 

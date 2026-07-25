@@ -1718,12 +1718,12 @@ class GoodProgressView: UIView {
 ### Next Steps (Следующие темы)
 - [[ios-performance-profiling]] - Instruments, Time Profiler, Core Animation profiler
 - [[ios-scroll-performance]] - Оптимизация UITableView/UICollectionView
-- [[ios-animation-deep-dive]] - CAAnimation, UIViewPropertyAnimator
+- ios-animation-deep-dive - CAAnimation, UIViewPropertyAnimator
 
 ### Related Topics (Связанные темы)
 - [[android-view-rendering-pipeline]] - Сравнение с Android Choreographer/VSYNC
-- [[ios-metal-basics]] - Low-level GPU programming на iOS
-- [[ios-core-animation]] - CALayer hierarchy и advanced animations
+- ios-metal-basics - Low-level GPU programming на iOS
+- ios-core-animation - CALayer hierarchy и advanced animations
 
 ---
 

@@ -145,7 +145,7 @@ iOS — мобильная операционная система Apple на б
 
 - [[reference-counting-arc]] — теория подсчёта ссылок и сравнение с tracing GC
 - [[os-overview]] — концепции операционных систем, на которых построен Darwin
-- [[mobile-platform-architecture]] — сравнительный анализ мобильных платформ
+- mobile-platform-architecture — сравнительный анализ мобильных платформ
 
 ---
 

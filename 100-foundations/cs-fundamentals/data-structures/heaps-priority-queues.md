@@ -1620,9 +1620,9 @@ val efficientHeap = PriorityQueue(largeArray.toList())
 
 ### Prerequisites (нужно знать перед кучами)
 
-- [[arrays]] — heap хранится как массив
+- arrays — heap хранится как массив
 - [[trees-binary]] — heap — это полное бинарное дерево
-- [[complexity-analysis]] — понимание O(log n) операций
+- complexity-analysis — понимание O(log n) операций
 
 ### Что изучать после куч
 

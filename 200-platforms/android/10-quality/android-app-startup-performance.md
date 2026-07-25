@@ -2436,6 +2436,6 @@ Android 12+: системный splash screen (icon + background). SplashScreen 
 |-------------|------|-------|
 | Следующий шаг | [[android-performance-profiling]] | Инструменты для профилирования startup |
 | Углубиться | [[android-compilation-pipeline]] | Как AOT и Baseline Profiles работают в ART |
-| Смежная тема | [[ios-app-startup-performance]] | Startup optimization в iOS: dyld и pre-main |
+| Смежная тема | ios-app-startup-performance | Startup optimization в iOS: dyld и pre-main |
 | Обзор | [[android-overview]] | Вернуться к карте раздела |
 

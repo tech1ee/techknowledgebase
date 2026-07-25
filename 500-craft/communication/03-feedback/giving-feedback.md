@@ -689,7 +689,7 @@ SBI: "На трёх последних стендапах (S) ты присое�
 
 ### Связанные навыки
 - [[conflict-resolution]] — feedback как инструмент разрешения конфликтов
-- [[difficult-conversations]] — feedback в сложных ситуациях
+- difficult-conversations — feedback в сложных ситуациях
 
 ---
 

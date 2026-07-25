@@ -83,11 +83,11 @@ next_review:
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | Compose basics | Знать что такое @Composable, State, remember | [[android-compose]] |
-| Kotlin lambdas | Compose активно использует lambdas и inline | [[kotlin-functions]] |
+| Kotlin lambdas | Compose активно использует lambdas и inline | kotlin-functions |
 | **CS: Memoization** | remember — это memoization | [[functional-programming]] |
-| **CS: Gap Buffer** | Slot Table — это Gap Buffer | [[cs-data-structures]] |
-| **CS: Tree diffing** | Recomposition — это diffing UI дерева | [[cs-algorithms]] |
-| **CS: Snapshot isolation** | Изоляция изменений state между потоками | [[cs-concurrency]] |
+| **CS: Gap Buffer** | Slot Table — это Gap Buffer | cs-data-structures |
+| **CS: Tree diffing** | Recomposition — это diffing UI дерева | cs-algorithms |
+| **CS: Snapshot isolation** | Изоляция изменений state между потоками | cs-concurrency |
 
 ---
 

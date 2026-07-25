@@ -555,8 +555,8 @@ Linked List с 1,000,000 элементами:
 |------|-------------|-------------|
 | **Big O Notation** | Понимание O(1) vs O(n) — ключ к пониманию trade-offs linked list vs array | [[big-o-complexity]] |
 | **Массивы** | Для сравнения: контрастное понимание показывает сильные и слабые стороны | [[arrays-strings]] |
-| **CS: Указатели и ссылки** | Linked List построен на указателях — адресах в памяти | [[pointers-references]] |
-| **CS: Динамическая память** | Узлы выделяются в heap, не на стеке | [[memory-management]] |
+| **CS: Указатели и ссылки** | Linked List построен на указателях — адресах в памяти | pointers-references |
+| **CS: Динамическая память** | Узлы выделяются в heap, не на стеке | memory-management |
 
 ---
 
@@ -1560,7 +1560,7 @@ Insert в начало: O(1). Insert в конец: O(n) без tail, O(1) с ta
 
 
 *Обновлено: 2026-01-06*
-*Отчёт: [[docs/research/2025-12-29-linked-lists-teaching.md]]*
+*Отчёт: 2025-12-29-linked-lists-teaching*
 
 ---
 

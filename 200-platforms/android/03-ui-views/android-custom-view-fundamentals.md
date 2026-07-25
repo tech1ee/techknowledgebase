@@ -6,7 +6,6 @@ type: deep-dive
 area: android
 confidence: high
 cs-foundations: [oop-inheritance, composition-pattern, coordinate-system, event-handling]
-research: "[[2025-12-25-android-custom-views]]"
 tags:
   - topic/android
   - topic/ui

@@ -2849,11 +2849,11 @@ struct ProductRow: View {
 ## Related Notes
 
 - [[android-viewmodel-internals]] - Сравнение с Android ViewModel архитектурой
-- [[swiftui-state-management]] - Управление состоянием в SwiftUI
-- [[combine-framework-patterns]] - Reactive programming с Combine
-- [[swift-concurrency-async-await]] - Modern concurrency в Swift
-- [[mvvm-architecture-ios]] - MVVM архитектурный паттерн
-- [[dependency-injection-ios]] - DI patterns для iOS
+- swiftui-state-management - Управление состоянием в SwiftUI
+- combine-framework-patterns - Reactive programming с Combine
+- swift-concurrency-async-await - Modern concurrency в Swift
+- mvvm-architecture-ios - MVVM архитектурный паттерн
+- dependency-injection-ios - DI patterns для iOS
 
 ---
 

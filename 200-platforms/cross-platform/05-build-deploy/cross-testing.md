@@ -1129,8 +1129,8 @@ Unit-тесты быстрые, дешёвые и стабильные — их 
 - [[ios-testing]] — детали XCTest, snapshot-тестирование, TDD в iOS
 - [[android-testing]] — JUnit, Mockk, Espresso, Robolectric
 - [[cross-architecture]] — архитектурные паттерны и их тестируемость
-- [[cross-async]] — асинхронность и её тестирование
-- [[cross-di]] — DI и его роль в тестировании
+- cross-async — асинхронность и её тестирование
+- cross-di — DI и его роль в тестировании
 
 ---
 

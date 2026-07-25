@@ -28,7 +28,6 @@ prerequisites:
 related:
   - "[[rag-advanced-techniques]]"
   - "[[ai-fine-tuning-guide]]"
-  - "[[ai-testing-evaluation]]"
   - "[[tutorial-rag-chatbot]]"
 ---
 
@@ -1117,7 +1116,7 @@ chunks = [{
 
 Подготовка данных для fine-tuning требует иного подхода, чем для RAG: нужны instruction-response пары определённого формата, а не документные чанки. Синтетические данные, генерируемые через LLM, позволяют масштабировать создание training set при ограниченном количестве реальных примеров. Data quality метрики и валидация, описанные в этом гайде, применимы к обоим сценариям — и для RAG chunking, и для fine-tuning datasets.
 
-### [[ai-testing-evaluation]]
+### ai-testing-evaluation
 
 Оценка качества данных неразрывна с evaluation AI систем. Synthetic QA pairs, создаваемые в этом гайде, становятся golden dataset для evaluation pipeline. Метрики RAGAS (faithfulness, answer relevancy, context precision) напрямую зависят от качества chunking и data preparation. Cycle "prepare data → evaluate → improve data" — основной цикл итерационного улучшения AI-приложений.
 
@@ -1135,7 +1134,7 @@ chunks = [{
 | [[embeddings-complete-guide]] | Embeddings для semantic chunking | Модели, MTEB |
 | [[vector-databases-guide]] | Хранение чанков | HNSW, metadata filtering |
 | [[ai-fine-tuning-guide]] | Данные для fine-tuning | LoRA, DPO |
-| [[ai-testing-evaluation]] | QA pairs для eval | RAGAS metrics |
+| ai-testing-evaluation | QA pairs для eval | RAGAS metrics |
 
 ---
 

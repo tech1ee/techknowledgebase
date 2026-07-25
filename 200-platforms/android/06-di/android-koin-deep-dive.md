@@ -16,7 +16,6 @@ related:
   - "[[dependency-injection-fundamentals]]"
   - "[[android-dependency-injection]]"
   - "[[android-hilt-deep-dive]]"
-  - "[[kotlin-multiplatform]]"
 prerequisites:
   - "[[android-architecture-patterns]]"
   - "[[android-activity-lifecycle]]"
@@ -1128,7 +1127,7 @@ fun UserScreen() {
 
 **[[android-hilt-deep-dive]]** — Hilt является главной альтернативой Koin для Android-проектов, предлагая compile-time safety вместо runtime resolution. Понимание trade-off между простотой Koin (нет annotation processing, быстрая сборка) и надёжностью Hilt (ошибки при компиляции, не в runtime) — ключевой вопрос при выборе DI фреймворка для проекта. Изучайте оба фреймворка для осознанного выбора.
 
-**[[kotlin-multiplatform]]** — Koin является одним из наиболее зрелых DI решений для Kotlin Multiplatform, поддерживая все KMP таргеты (Android, iOS, Desktop, Web, WASM) без platform-specific tooling. Паттерны использования Koin в KMP (expect/actual modules, platform-specific scopes) напрямую связаны с архитектурой KMP приложений. После освоения Koin изучайте KMP для применения DI в мультиплатформенных проектах.
+**kotlin-multiplatform** — Koin является одним из наиболее зрелых DI решений для Kotlin Multiplatform, поддерживая все KMP таргеты (Android, iOS, Desktop, Web, WASM) без platform-specific tooling. Паттерны использования Koin в KMP (expect/actual modules, platform-specific scopes) напрямую связаны с архитектурой KMP приложений. После освоения Koin изучайте KMP для применения DI в мультиплатформенных проектах.
 
 ---
 

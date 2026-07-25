@@ -39,7 +39,7 @@ next_review:
 | Android Overview | Базовое понимание Android | [[android-overview]] |
 | OOP | Классы, наследование, callbacks | Kotlin/Java basics |
 | Kotlin/Java | Синтаксис языка | Kotlin docs |
-| **CS: Process Lifecycle** | Почему система убивает процессы | [[cs-process-lifecycle]] |
+| **CS: Process Lifecycle** | Почему система убивает процессы | cs-process-lifecycle |
 
 ---
 

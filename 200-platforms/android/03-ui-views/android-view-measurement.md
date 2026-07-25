@@ -6,7 +6,6 @@ type: deep-dive
 area: android
 confidence: high
 cs-foundations: [constraint-solving, tree-traversal, layout-algorithm, memoization]
-research: "[[2025-12-25-android-view-measurement]]"
 tags:
   - topic/android
   - topic/ui

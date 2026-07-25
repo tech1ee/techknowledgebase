@@ -44,7 +44,7 @@ next_review:
 | Kotlin | Новый язык | Kotlin docs |
 | Native UI | SwiftUI/Compose | Platform docs |
 | Flutter/Dart | Понимать откуда мигрируем | Flutter docs |
-| **CS: Rewrite vs Refactor** | Когда переписывать с нуля | [[cs-rewrite-vs-refactor]] |
+| **CS: Rewrite vs Refactor** | Когда переписывать с нуля | cs-rewrite-vs-refactor |
 
 
 ## Теоретические основы

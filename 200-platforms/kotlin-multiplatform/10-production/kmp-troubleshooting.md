@@ -49,7 +49,7 @@ next_review:
 | iOS Integration | iOS-специфичные проблемы | [[kmp-ios-deep-dive]] |
 | Gradle Configuration | Build system issues | [[kmp-gradle-deep-dive]] |
 | Debugging | Инструменты отладки | [[kmp-debugging]] |
-| **CS: Root Cause Analysis** | Систематический debugging | [[cs-root-cause-analysis]] |
+| **CS: Root Cause Analysis** | Систематический debugging | cs-root-cause-analysis |
 
 ## Почему KMP troubleshooting сложнее single-platform?
 

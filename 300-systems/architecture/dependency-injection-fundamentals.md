@@ -24,7 +24,6 @@ related:
   - "[[solid-principles]]"
   - "[[design-patterns-overview]]"
   - "[[android-dependency-injection]]"
-  - "[[spring-dependency-injection]]"
 reading_time: 40
 difficulty: 5
 study_status: not_started
@@ -1216,8 +1215,8 @@ class OrderService {
 → [[android-dependency-injection]] — обзор DI в Android (Hilt, Koin)
 → [[android-hilt-deep-dive]] — глубокое погружение в Hilt
 → [[android-koin-deep-dive]] — глубокое погружение в Koin
-→ [[spring-dependency-injection]] — DI в Spring Framework
-→ [[dotnet-dependency-injection]] — DI в .NET
+→ spring-dependency-injection — DI в Spring Framework
+→ dotnet-dependency-injection — DI в .NET
 
 ---
 

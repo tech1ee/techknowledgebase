@@ -1345,9 +1345,9 @@ GCD остаётся фундаментом iOS concurrency — async/await ра
 
 - [[android-async-evolution]] — Сравнение с AsyncTask → RxJava → Coroutines
 - [[kotlin-coroutines]] — Как Kotlin решает конкурентность
-- [[swift-concurrency-deep-dive]] — Детальное погружение в async/await
-- [[gcd-best-practices]] — Когда все еще использовать GCD
-- [[actor-isolation-patterns]] — Паттерны работы с actors
+- swift-concurrency-deep-dive — Детальное погружение в async/await
+- gcd-best-practices — Когда все еще использовать GCD
+- actor-isolation-patterns — Паттерны работы с actors
 
 ## Резюме
 

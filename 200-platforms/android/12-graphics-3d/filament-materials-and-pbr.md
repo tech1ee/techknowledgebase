@@ -14,7 +14,6 @@ tags:
 related:
   - "[[filament-architecture-deep]]"
   - "[[pbr-physically-based-rendering]]"
-  - "[[image-based-lighting-ibl]]"
   - "[[android-graphics-3d-moc]]"
 prerequisites:
   - "[[filament-architecture-deep]]"
@@ -204,7 +203,7 @@ Custom materials: если нужны special effects (procedural, animation, cu
 
 [[filament-architecture-deep]] — engine context.
 [[pbr-physically-based-rendering]] — theory.
-[[image-based-lighting-ibl]] — IBL для ambient.
+image-based-lighting-ibl — IBL для ambient.
 [[shader-programming-fundamentals]] — shader-level understanding.
 
 ---
@@ -228,7 +227,7 @@ Custom materials: если нужны special effects (procedural, animation, cu
 |---|---|
 | Engine detail | [[filament-architecture-deep]] |
 | PBR theory | [[pbr-physically-based-rendering]] |
-| IBL | [[image-based-lighting-ibl]] |
+| IBL | image-based-lighting-ibl |
 
 ---
 

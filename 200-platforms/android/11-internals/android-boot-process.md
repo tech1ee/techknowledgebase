@@ -2120,9 +2120,9 @@ Binder создаёт пул потоков (thread pool) для обработ�
 - [[android-process-memory]] — COW, shared memory, PSS
 
 **Косвенные:**
-- [[android-build-system]] — как собираются boot.img, system.img
-- [[android-security-model]] — SELinux, permissions, sandbox
-- [[linux-kernel-boot]] — общие принципы загрузки Linux ядра
+- android-build-system — как собираются boot.img, system.img
+- android-security-model — SELinux, permissions, sandbox
+- linux-kernel-boot — общие принципы загрузки Linux ядра
 
 ---
 

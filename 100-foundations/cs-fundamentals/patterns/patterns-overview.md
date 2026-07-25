@@ -75,7 +75,7 @@ next_review:
 | Массив чисел [1,n], missing/duplicate? | [[cyclic-sort-pattern]] |
 | Оптимальное решение с выбором? | [[dp-patterns]] |
 | Обход графа/дерева? | [[dfs-bfs-patterns]] |
-| Комбинации/перестановки? | [[backtracking-pattern]] |
+| Комбинации/перестановки? | backtracking-pattern |
 | Поиск k-го элемента? Top K? | [[top-k-elements-pattern]] |
 | Median в потоке данных? | [[two-heaps-pattern]] |
 | Merge K sorted lists? | [[k-way-merge-pattern]] |
@@ -126,13 +126,13 @@ next_review:
 | 1 | [[two-pointers-pattern]] | Easy | ⭐⭐⭐⭐⭐ | 2-3 дня |
 | 2 | [[binary-search-pattern]] | Easy-Medium | ⭐⭐⭐⭐⭐ | 3-4 дня |
 | 3 | [[sliding-window-pattern]] | Medium | ⭐⭐⭐⭐⭐ | 3-4 дня |
-| 4 | [[hash-map-patterns]] | Easy | ⭐⭐⭐⭐⭐ | 2-3 дня |
-| 5 | [[graph-traversal-patterns]] | Medium | ⭐⭐⭐⭐ | 5-7 дней |
-| 6 | [[dynamic-programming-patterns]] | Hard | ⭐⭐⭐⭐ | 2-3 недели |
-| 7 | [[backtracking-pattern]] | Medium | ⭐⭐⭐ | 4-5 дней |
-| 8 | [[heap-pattern]] | Medium | ⭐⭐⭐ | 3-4 дня |
+| 4 | hash-map-patterns | Easy | ⭐⭐⭐⭐⭐ | 2-3 дня |
+| 5 | graph-traversal-patterns | Medium | ⭐⭐⭐⭐ | 5-7 дней |
+| 6 | dynamic-programming-patterns | Hard | ⭐⭐⭐⭐ | 2-3 недели |
+| 7 | backtracking-pattern | Medium | ⭐⭐⭐ | 4-5 дней |
+| 8 | heap-pattern | Medium | ⭐⭐⭐ | 3-4 дня |
 | 9 | [[union-find-pattern]] | Medium-Hard | ⭐⭐ | 3-4 дня |
-| 10 | [[trie-pattern]] | Medium | ⭐⭐ | 2-3 дня |
+| 10 | trie-pattern | Medium | ⭐⭐ | 2-3 дня |
 
 ---
 
@@ -147,43 +147,43 @@ next_review:
 | **Sliding Window** | Подмассивы, подстроки, максимумы в окне | O(n) | [[sliding-window-pattern]] |
 | **Binary Search** | Поиск в отсортированном, границы | O(log n) | [[binary-search-pattern]] |
 | **Cyclic Sort** | Массивы с числами [1,n], missing/duplicate | O(n) | [[cyclic-sort-pattern]] |
-| **Prefix Sum** | Сумма на отрезке, частотные запросы | O(1) query | [[prefix-sum-pattern]] |
-| **Kadane's Algorithm** | Максимальный подмассив | O(n) | [[kadanes-algorithm]] |
+| **Prefix Sum** | Сумма на отрезке, частотные запросы | O(1) query | prefix-sum-pattern |
+| **Kadane's Algorithm** | Максимальный подмассив | O(n) | kadanes-algorithm |
 
 ### Hash-based
 
 | Паттерн | Когда использовать | Сложность | Статья |
 |---------|-------------------|-----------|--------|
-| **Hash Map Counting** | Частоты, анаграммы, duplicates | O(n) | [[hash-map-patterns]] |
-| **Two Sum Pattern** | Поиск пары с заданной суммой | O(n) | [[two-sum-variations]] |
-| **Group By Key** | Группировка элементов | O(n) | [[hash-map-patterns]] |
+| **Hash Map Counting** | Частоты, анаграммы, duplicates | O(n) | hash-map-patterns |
+| **Two Sum Pattern** | Поиск пары с заданной суммой | O(n) | two-sum-variations |
+| **Group By Key** | Группировка элементов | O(n) | hash-map-patterns |
 
 ### Trees & Graphs
 
 | Паттерн | Когда использовать | Сложность | Статья |
 |---------|-------------------|-----------|--------|
-| **DFS (Depth-First)** | Все пути, существование пути | O(V+E) | [[graph-traversal-patterns]] |
-| **BFS (Breadth-First)** | Кратчайший путь, уровни | O(V+E) | [[graph-traversal-patterns]] |
-| **Tree Traversal** | Inorder, preorder, postorder | O(n) | [[tree-traversal-patterns]] |
-| **Binary Search Tree** | Поиск, вставка, удаление | O(log n) | [[bst-patterns]] |
+| **DFS (Depth-First)** | Все пути, существование пути | O(V+E) | graph-traversal-patterns |
+| **BFS (Breadth-First)** | Кратчайший путь, уровни | O(V+E) | graph-traversal-patterns |
+| **Tree Traversal** | Inorder, preorder, postorder | O(n) | tree-traversal-patterns |
+| **Binary Search Tree** | Поиск, вставка, удаление | O(log n) | bst-patterns |
 
 ### Recursion & Backtracking
 
 | Паттерн | Когда использовать | Сложность | Статья |
 |---------|-------------------|-----------|--------|
-| **Backtracking** | Комбинации, перестановки, Sudoku | Exp | [[backtracking-pattern]] |
-| **Divide & Conquer** | Merge sort, quick sort | O(n log n) | [[divide-conquer-pattern]] |
-| **Memoization** | Перекрывающиеся подзадачи | Varies | [[dynamic-programming-patterns]] |
+| **Backtracking** | Комбинации, перестановки, Sudoku | Exp | backtracking-pattern |
+| **Divide & Conquer** | Merge sort, quick sort | O(n log n) | divide-conquer-pattern |
+| **Memoization** | Перекрывающиеся подзадачи | Varies | dynamic-programming-patterns |
 
 ### Dynamic Programming
 
 | Паттерн | Когда использовать | Пример | Статья |
 |---------|-------------------|--------|--------|
-| **0/1 Knapsack** | Выбор с ограничением | Рюкзак, subset sum | [[dp-knapsack]] |
-| **Unbounded Knapsack** | Неограниченный выбор | Coin change | [[dp-unbounded]] |
-| **LCS/LIS** | Подпоследовательности | Longest common | [[dp-sequences]] |
-| **Grid DP** | Пути в матрице | Unique paths | [[dp-grid]] |
-| **Interval DP** | Интервалы, скобки | Matrix chain | [[dp-intervals]] |
+| **0/1 Knapsack** | Выбор с ограничением | Рюкзак, subset sum | dp-knapsack |
+| **Unbounded Knapsack** | Неограниченный выбор | Coin change | dp-unbounded |
+| **LCS/LIS** | Подпоследовательности | Longest common | dp-sequences |
+| **Grid DP** | Пути в матрице | Unique paths | dp-grid |
+| **Interval DP** | Интервалы, скобки | Matrix chain | dp-intervals |
 
 ### Heaps & Priority Queues
 
@@ -208,7 +208,7 @@ next_review:
 | Паттерн | Когда использовать | Сложность | Статья |
 |---------|-------------------|-----------|--------|
 | **Union-Find** | Связные компоненты, циклы | O(α(n)) | [[union-find-pattern]] |
-| **Trie** | Prefix search, autocomplete | O(m) | [[trie-pattern]] |
+| **Trie** | Prefix search, autocomplete | O(m) | trie-pattern |
 | **Segment Tree** | Range queries, updates | O(log n) | [[segment-tree]] |
 | **Monotonic Stack** | Next greater element | O(n) | [[monotonic-stack-pattern]] |
 | **Topological Sort** | Зависимости, порядок | O(V+E) | [[topological-sort-pattern]] |
@@ -311,7 +311,7 @@ DYNAMIC PROGRAMMING:
 - [[cs-fundamentals-overview]] — главная карта CS
 - [[problem-solving-framework]] — методология решения задач
 - [[big-o-complexity]] — анализ сложности
-- [[data-structures]] — структуры данных
+- data-structures — структуры данных
 - [[competitive-programming-overview]] — соревновательное программирование
 - [[coding-challenges]] — подготовка к интервью
 

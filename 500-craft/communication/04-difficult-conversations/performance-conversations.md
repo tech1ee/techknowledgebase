@@ -594,7 +594,7 @@ PIP только после documented previous feedback
 - Unfair to team
 
 **Правильно:**
-[[Radical Candor]] — Care + Challenge
+Radical Candor — Care + Challenge
 
 ---
 
@@ -681,7 +681,7 @@ Employee пропускает дедлайны третий раз подряд.
 
 ### Эта тема открывает
 - [[delivering-bad-news]] — включая termination
-- [[career-development]] — growth planning
+- career-development — growth planning
 
 ### Связанные навыки
 - [[conflict-resolution]] — для difficult conversations

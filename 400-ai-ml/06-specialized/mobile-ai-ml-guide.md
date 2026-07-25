@@ -23,7 +23,6 @@ related:
   - "[[ai-ml-overview-v2]]"
   - "[[local-llms-self-hosting]]"
   - "[[android-overview]]"
-  - "[[ios-development]]"
   - "[[llm-inference-optimization]]"
 ---
 

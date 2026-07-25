@@ -47,9 +47,9 @@ next_review:
 | **JVM & Bytecode** | Почему Desktop использует JVM | [[bytecode-virtual-machines]] |
 | **Compilation Pipeline** | Как работает Kotlin → JVM bytecode | [[compilation-pipeline]] |
 | **GC (Garbage Collection)** | Memory management в JVM | [[garbage-collection-explained]] |
-| Jetpack Compose | UI фреймворк | [[compose-basics]] |
+| Jetpack Compose | UI фреймворк | compose-basics |
 | JVM/Kotlin | Базовый Kotlin | [[kotlin-overview]] |
-| Gradle | Сборка проекта | [[gradle-kotlin-dsl]] |
+| Gradle | Сборка проекта | gradle-kotlin-dsl |
 | KMP Project Structure | Основы KMP | [[kmp-project-structure]] |
 
 > **Рекомендация:** Для понимания ПОЧЕМУ Desktop использует JVM (а не Kotlin/Native), прочитай CS-фундамент о bytecode и virtual machines.

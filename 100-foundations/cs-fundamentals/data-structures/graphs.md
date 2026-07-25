@@ -1725,11 +1725,11 @@ fun dfsIterative(start: Int): Set<Int> {
 
 ### Prerequisites (нужно знать перед графами)
 
-- [[arrays]] — основа для представления графа
+- arrays — основа для представления графа
 - [[hash-tables]] — HashMap для adjacency list
-- [[queues]] — для BFS
-- [[stacks]] — для итеративного DFS
-- [[recursion]] — для рекурсивного DFS
+- queues — для BFS
+- stacks — для итеративного DFS
+- recursion — для рекурсивного DFS
 
 ### Что изучать после графов
 

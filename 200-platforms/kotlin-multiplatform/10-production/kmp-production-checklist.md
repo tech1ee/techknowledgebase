@@ -48,7 +48,7 @@ next_review:
 | Testing | Стратегии тестирования | [[kmp-testing-strategies]] |
 | CI/CD | Автоматизация | [[kmp-ci-cd]] |
 | Debugging | Отладка и crash reporting | [[kmp-debugging]] |
-| **CS: Release Engineering** | Production readiness gates | [[cs-release-engineering]] |
+| **CS: Release Engineering** | Production readiness gates | cs-release-engineering |
 
 ---
 

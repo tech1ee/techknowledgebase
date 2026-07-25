@@ -58,7 +58,7 @@ AsyncTask воплощает антипаттерн, формализованн�
 
 Это изменение нарушило принцип **Liskov Substitution Principle**: код, написанный для параллельного AsyncTask, начал вести себя последовательно при обновлении targetSdkVersion.
 
-> **Связь**: Template Method → [[design-patterns-behavioral]], Executor Model → [[android-executors]], Memory Leaks → [[android-memory-leaks]]
+> **Связь**: Template Method → design-patterns-behavioral, Executor Model → [[android-executors]], Memory Leaks → [[android-memory-leaks]]
 
 ---
 

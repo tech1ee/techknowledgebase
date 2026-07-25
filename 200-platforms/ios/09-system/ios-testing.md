@@ -2331,11 +2331,11 @@ final class FastTests: XCTestCase {
 ## Связанные материалы
 
 - [[android-testing]] - Testing в Android разработке
-- [[swiftui]] - SwiftUI фреймворк
-- [[combine]] - Reactive programming с Combine
-- [[dependency-injection]] - Паттерны dependency injection
-- [[tdd]] - Test-Driven Development
-- [[ci-cd]] - Continuous Integration/Deployment
+- swiftui - SwiftUI фреймворк
+- combine - Reactive programming с Combine
+- dependency-injection - Паттерны dependency injection
+- tdd - Test-Driven Development
+- ci-cd - Continuous Integration/Deployment
 
 ## Связь с другими темами
 

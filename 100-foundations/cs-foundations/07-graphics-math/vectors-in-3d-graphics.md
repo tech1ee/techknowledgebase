@@ -253,7 +253,7 @@ a × b = | a.x  a.y  a.z |
 
 - **Нормаль к треугольнику.** Если треугольник задан вершинами `p0, p1, p2`, нормаль = `normalize(cross(p1 − p0, p2 − p0))`. Это основа back-face culling, Lambert-lighting и всей геометрической обработки. Порядок `(p1 − p0)` vs `(p2 − p0)` определяет, в какую сторону смотрит нормаль — в зависимости от winding order (clockwise vs counter-clockwise в исходной модели).
 - **Площадь треугольника.** `area = 0.5 · |cross(p1 − p0, p2 − p0)|`. Используется для анализа детализации меша, LOD-расчётов, acceleration structures.
-- **Построение ортонормированного базиса.** Если дана нормаль `N` и приблизительное направление `Up`, то `Right = normalize(cross(Up, N))`, затем `FixedUp = cross(N, Right)`. Это базовый рецепт построения TBN-матрицы для normal mapping (см. [[normal-bump-parallax-mapping]]).
+- **Построение ортонормированного базиса.** Если дана нормаль `N` и приблизительное направление `Up`, то `Right = normalize(cross(Up, N))`, затем `FixedUp = cross(N, Right)`. Это базовый рецепт построения TBN-матрицы для normal mapping (см. normal-bump-parallax-mapping).
 - **Определение стороны.** `dot(cross(a, b), c)` — скалярное тройное произведение — даёт знаковый объём параллелепипеда на `a, b, c`. Знак говорит, с какой стороны от плоскости `ab` находится `c`. Используется в physics collision detection.
 
 ### Проекция и отражение
@@ -607,7 +607,7 @@ ARCore выдаёт оценку освещения комнаты как [spher
 
 [[shader-programming-fundamentals]] — где эти операции живут в GLSL/SPIR-V. `dot`, `cross`, `normalize`, `length`, `reflect`, `refract` — builtin'ы.
 
-[[normal-bump-parallax-mapping]] — TBN-матрица строится через cross product из нормали и tangent. Fragment shader применяет её к normal map.
+normal-bump-parallax-mapping — TBN-матрица строится через cross product из нормали и tangent. Fragment shader применяет её к normal map.
 
 ---
 

@@ -916,11 +916,11 @@ Measure output, not activity.
 - [[cultural-dimensions]] — cross-cultural awareness
 
 ### Unlocks
-- [[team-leadership]] — leading remote teams
-- [[distributed-architecture]] — designing for distributed teams
+- team-leadership — leading remote teams
+- distributed-architecture — designing for distributed teams
 
 ### Интеграция
-- [[time-management]] — focus time protection
+- time-management — focus time protection
 - [[giving-feedback]] — remote feedback
 
 ---
@@ -1011,10 +1011,10 @@ Buddy — это культурный проводник, а не техниче
 |-------------|------|-------|
 | Принципы асинхронной коммуникации | [[async-communication]] | Углубить понимание async-first — фундамента remote-культуры |
 | Кросс-культурные различия | [[cultural-dimensions]] | Понять, как культурный контекст влияет на восприятие async, прямоты и иерархии в распределённых командах |
-| Лидерство в командах | [[team-leadership]] | Применить remote-практики при управлении распределённой командой |
+| Лидерство в командах | team-leadership | Применить remote-практики при управлении распределённой командой |
 | Обратная связь на расстоянии | [[giving-feedback]] | Научиться давать фидбек через текст и видео без потери тональности |
-| Управление фокусом и временем | [[time-management]] | Защитить deep work блоки от Slack-уведомлений и meeting creep |
-| Архитектура распределённых систем | [[distributed-architecture]] | Связать организационную распределённость с техническими решениями (Conway's Law) |
+| Управление фокусом и временем | time-management | Защитить deep work блоки от Slack-уведомлений и meeting creep |
+| Архитектура распределённых систем | distributed-architecture | Связать организационную распределённость с техническими решениями (Conway's Law) |
 
 ---
 

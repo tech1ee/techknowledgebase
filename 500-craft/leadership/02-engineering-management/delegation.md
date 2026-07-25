@@ -735,7 +735,7 @@ not rules and control."
 
 ### Связи с другими разделами
 - [[communication/giving-feedback]] — feedback на delegated work
-- [[thinking/decision-making]] — delegation of decisions
+- decision-making — delegation of decisions
 
 ---
 

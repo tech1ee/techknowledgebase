@@ -771,7 +771,7 @@ DEMO SAFETY NET:
 - [[technical-presentations]] — специфика tech talks
 
 ### Unlocks
-- [[conference-speaking]] — выступления на конференциях
+- conference-speaking — выступления на конференциях
 - [[executive-communication]] — презентации C-level
 
 ### Интеграция

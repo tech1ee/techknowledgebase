@@ -21,7 +21,6 @@ related:
   - "[[android-process-memory]]"
   - "[[android-background-work]]"
   - "[[android-binder-ipc]]"
-  - "[[android-manifest-merging]]"
   - "[[android-testing]]"
 cs-foundations: [message-passing, pattern-matching, uri-scheme, capability-token, ipc, pub-sub, loose-coupling, indexing, delegation, serialization]
 prerequisites:

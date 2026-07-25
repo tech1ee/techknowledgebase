@@ -14,7 +14,6 @@ tags:
 related:
   - "[[arcore-fundamentals]]"
   - "[[pbr-physically-based-rendering]]"
-  - "[[image-based-lighting-ibl]]"
   - "[[android-graphics-3d-moc]]"
 prerequisites:
   - "[[arcore-fundamentals]]"
@@ -173,7 +172,7 @@ HDR cubemap update может быть lower rate (5-10 Hz). Scene lighting usua
 
 [[arcore-fundamentals]] — ARCore context.
 [[pbr-physically-based-rendering]] — PBR uses these inputs.
-[[image-based-lighting-ibl]] — IBL через cubemap.
+image-based-lighting-ibl — IBL через cubemap.
 [[ar-occlusion-rendering]] — complement.
 
 ---

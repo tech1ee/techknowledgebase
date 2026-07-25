@@ -12,7 +12,6 @@ tags:
 related:
   - "[[android-job-market-2025]]"
   - "[[job-search-strategy]]"
-  - "[[remote-work-guide]]"
 prerequisites:
   - "[[job-search-strategy]]"
 reading_time: 7
@@ -255,7 +254,7 @@ LATAM: 0.4-0.6x
 
 ## Куда дальше
 
-→ [[remote-work-guide]] — контракты, налоги, юридические аспекты remote
+→ remote-work-guide — контракты, налоги, юридические аспекты remote
 → [[linkedin-optimization]] — как настроить профиль под remote поиск
 → [[job-search-strategy]] — полная стратегия поиска
 
@@ -267,7 +266,7 @@ LATAM: 0.4-0.6x
 
 - **[[job-search-strategy]]** — Remote-first компании требуют особой стратегии поиска: другие платформы, другие фильтры, другой фокус в резюме. Общая стратегия поиска работы должна учитывать специфику remote-найма: async communication skills, timezone flexibility, и self-management. Без чёткой стратегии легко потеряться в потоке remote-вакансий.
 
-- **[[remote-work-guide]]** — Найти remote-first компанию — это полдела. Понимание контрактных форм (EOR, contractor, full-time), налоговых последствий и юридических аспектов remote-работы критично для принятия оффера. Этот гайд покрывает всё, что происходит после того, как ты нашёл позицию.
+- **remote-work-guide** — Найти remote-first компанию — это полдела. Понимание контрактных форм (EOR, contractor, full-time), налоговых последствий и юридических аспектов remote-работы критично для принятия оффера. Этот гайд покрывает всё, что происходит после того, как ты нашёл позицию.
 
 ---
 

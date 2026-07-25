@@ -78,7 +78,7 @@ next_review:
 |------|-------------|-------------|
 | **SQL и NoSQL основы** | Понимание типов БД | [[databases-fundamentals-complete]] |
 | **Cloud basics** | AWS/GCP/Azure основы | [[cloud-overview]] |
-| **Networking** | VPC, subnets, security groups | [[networking-basics]] |
+| **Networking** | VPC, subnets, security groups | networking-basics |
 | **DevOps basics** | IaC, CI/CD, мониторинг | [[devops-overview]] |
 
 ### Для кого этот материал

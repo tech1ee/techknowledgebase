@@ -590,11 +590,11 @@ Strategic thinking: ~1 hour (10%)
 
 ### Следующие шаги
 - [[transition-to-management]] — если выбрал management
-- [[staff-roles]] — если выбрал IC track
+- staff-roles — если выбрал IC track
 - [[em-fundamentals]] — основы EM
 
 ### Связи с другими разделами
-- [[communication/difficult-conversations]] — нужно для обоих
+- difficult-conversations — нужно для обоих
 - [[career/staff-plus-engineering]] — IC track details
 
 ---

@@ -1779,7 +1779,7 @@ fun coinChangeGreedy(coins: IntArray, amount: Int): Int {
 
 ← Предыдущая: [[backtracking|Backtracking]]
 → Следующая: [[two-pointers-pattern|Two Pointers Pattern]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 
 ---

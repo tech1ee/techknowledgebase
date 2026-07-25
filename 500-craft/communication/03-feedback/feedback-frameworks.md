@@ -750,7 +750,7 @@ Consequences должны быть позитивными — что улучш�
 
 ### Эта тема открывает
 - [[performance-conversations]] — STAR для reviews
-- [[difficult-conversations]] — все frameworks применимы
+- difficult-conversations — все frameworks применимы
 
 ### Связанные навыки
 - [[active-listening]] — важно для two-way frameworks (COIN, CEDAR)

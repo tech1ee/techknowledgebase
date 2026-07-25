@@ -17,7 +17,6 @@ related:
   - "[[rendering-pipeline-overview]]"
   - "[[shader-programming-fundamentals]]"
   - "[[gpu-memory-management-mobile]]"
-  - "[[gpu-specific-debugging-adreno-mali-powervr-xclipse]]"
 prerequisites:
   - "[[android-graphics-3d-moc]]"
 primary_sources:
@@ -415,7 +414,7 @@ Arithmetic intensity = FLOPS / byte accessed. Шейдер «compute-bound», е
 
 [[gpu-memory-management-mobile]] — memory hierarchy, buffer management.
 
-[[gpu-specific-debugging-adreno-mali-powervr-xclipse]] — профилирование на каждой архитектуре.
+gpu-specific-debugging-adreno-mali-powervr-xclipse — профилирование на каждой архитектуре.
 
 [[android-gpu-inspector-agi]] — инструмент для анализа warp occupancy, FMA utilization.
 

@@ -751,7 +751,7 @@ object SessionManager {
 | Creational | [[factory-pattern]] | `companion object` как фабрика --- мост от Singleton к Factory |
 | DI | [[android-dependency-injection]] | Hilt, Koin --- как DI заменяет Singleton в Android |
 | Kotlin | [[kotlin-oop]] | `object`, `companion object`, delegation `by` |
-| Concurrency | [[kotlin-coroutines-fundamentals]] | `Mutex`, `StateFlow` --- потокобезопасность в корутинах |
+| Concurrency | kotlin-coroutines-fundamentals | `Mutex`, `StateFlow` --- потокобезопасность в корутинах |
 
 ---
 

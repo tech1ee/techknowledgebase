@@ -85,8 +85,8 @@ next_review:
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **SQL и реляционные БД** | Понимание что оптимизируем | [[sql-databases-complete]] |
-| **Алгоритмы и структуры данных** | B-Tree, Hash Tables, Heaps | [[algorithms-fundamentals]] |
-| **Операционные системы** | Файловые системы, память, I/O | [[operating-systems-basics]] |
+| **Алгоритмы и структуры данных** | B-Tree, Hash Tables, Heaps | algorithms-fundamentals |
+| **Операционные системы** | Файловые системы, память, I/O | operating-systems-basics |
 | **Базовые транзакции** | ACID, isolation levels | [[databases-fundamentals-complete]] |
 
 ### Для кого этот материал

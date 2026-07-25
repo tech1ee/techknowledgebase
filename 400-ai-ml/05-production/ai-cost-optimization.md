@@ -2026,8 +2026,8 @@ Avg cost/request: ${summary['avg_cost_per_request']:.6f}
 - [[llm-inference-optimization]] - Оптимизация инференса
 - [[local-llms-self-hosting]] - Self-hosting (0 API costs)
 - [[ai-observability-monitoring]] - Мониторинг AI систем
-- [[rag-systems]] - RAG архитектуры
-- [[prompt-engineering]] - Prompt Engineering
+- rag-systems - RAG архитектуры
+- prompt-engineering - Prompt Engineering
 
 ---
 

@@ -18,8 +18,6 @@ related:
   - "[[type-erasure-reification]]"
   - "[[kotlin-type-system]]"
   - "[[memory-safety-ownership]]"
-prerequisites:
-  - "[[data-structures-fundamentals]]"
 reading_time: 15
 difficulty: 5
 study_status: not_started

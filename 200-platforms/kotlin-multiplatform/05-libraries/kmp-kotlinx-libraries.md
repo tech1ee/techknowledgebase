@@ -21,10 +21,6 @@ prerequisites:
   - "[[kmp-source-sets]]"
   - "[[kotlin-coroutines]]"
 cs-foundations:
-  - "[[serialization-theory]]"
-  - "[[time-representation-computing]]"
-  - "[[concurrency-models]]"
-  - "[[io-streams-theory]]"
   - "[[type-systems-theory]]"
 status: published
 reading_time: 38
@@ -47,9 +43,9 @@ next_review:
 |------|-------------|-------------|--------------|
 | Kotlin основы | Generics, annotations | Kotlin docs | [[type-systems-theory]] |
 | KMP структура | Source sets, expect/actual | [[kmp-project-structure]] | — |
-| Coroutines | suspend, Flow | [[kotlin-coroutines]] | [[concurrency-models]] |
-| JSON формат | Структура данных | MDN Web Docs | [[serialization-theory]] |
-| Время в компьютерах | UTC, timezones | — | [[time-representation-computing]] |
+| Coroutines | suspend, Flow | [[kotlin-coroutines]] | concurrency-models |
+| JSON формат | Структура данных | MDN Web Docs | serialization-theory |
+| Время в компьютерах | UTC, timezones | — | time-representation-computing |
 
 ---
 
@@ -909,10 +905,10 @@ val meetingTime: Instant  // Однозначный момент в UTC
 
 | Концепция | Связь с kotlinx | Где углубить |
 |-----------|-----------------|--------------|
-| [[serialization-theory]] | JSON encoding/decoding, binary formats | Protocol Buffers docs |
-| [[time-representation-computing]] | Instant vs LocalDateTime, timezones | "Falsehoods about time" |
-| [[concurrency-models]] | Structured concurrency, Flow | Kotlin Coroutines Guide |
-| [[io-streams-theory]] | Buffer, Source, Sink | Okio documentation |
+| serialization-theory | JSON encoding/decoding, binary formats | Protocol Buffers docs |
+| time-representation-computing | Instant vs LocalDateTime, timezones | "Falsehoods about time" |
+| concurrency-models | Structured concurrency, Flow | Kotlin Coroutines Guide |
+| io-streams-theory | Buffer, Source, Sink | Okio documentation |
 | [[type-systems-theory]] | @Serializable compile-time checking | TAPL book |
 
 ---

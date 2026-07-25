@@ -44,7 +44,7 @@ next_review:
 | Kotlin | Новый язык | Kotlin docs |
 | Native UI | SwiftUI/Compose | Platform docs |
 | React Native/JS | Понимать откуда мигрируем | RN docs |
-| **CS: Bridge Architecture** | Почему RN медленнее | [[cs-bridge-patterns]] |
+| **CS: Bridge Architecture** | Почему RN медленнее | cs-bridge-patterns |
 
 
 ## Теоретические основы

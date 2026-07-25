@@ -919,7 +919,7 @@ SOLID -- следствие стремления к low coupling + high cohesion
 | Фундамент | [[composition-vs-inheritance]] | Композиция снижает coupling -- конкретные приёмы |
 | Фундамент | [[oop-fundamentals]] | Инкапсуляция как основа управления coupling |
 | Практика | [[clean-code]] | Чистый код: имена, функции, модули |
-| Архитектура | [[clean-architecture]] | Multi-module проект с чёткими границами coupling |
+| Архитектура | clean-architecture | Multi-module проект с чёткими границами coupling |
 | Android | [[android-architecture-patterns]] | Метрики coupling/cohesion для оценки слоёв |
 | Android | [[android-modularization]] | Coupling и cohesion в модульной архитектуре Android |
 | Kotlin | [[kotlin-oop]] | `sealed class`, `data class`, `internal` на практике |

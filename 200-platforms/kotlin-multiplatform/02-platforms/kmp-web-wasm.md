@@ -50,7 +50,7 @@ next_review:
 | **Virtual Machines** | Сравнение JVM vs Wasm VM | [[bytecode-virtual-machines]] |
 | WebAssembly Basics | Понимание Wasm | [WebAssembly.org](https://webassembly.org/) |
 | JavaScript/HTML/CSS | Web основы | [MDN Web Docs](https://developer.mozilla.org/) |
-| Jetpack Compose | UI фреймворк | [[compose-basics]] |
+| Jetpack Compose | UI фреймворк | compose-basics |
 | KMP Project Structure | Основы KMP | [[kmp-project-structure]] |
 
 > **Рекомендация:** Для понимания ПОЧЕМУ Wasm быстрее JS, прочитай CS-фундамент о compilation pipeline и LLVM. Это объяснит архитектурные преимущества.

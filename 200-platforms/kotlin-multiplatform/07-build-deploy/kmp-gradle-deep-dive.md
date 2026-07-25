@@ -45,7 +45,7 @@ next_review:
 | Kotlin DSL | build.gradle.kts синтаксис | Gradle Kotlin DSL Primer |
 | KMP Project Structure | Понимать source sets | [[kmp-project-structure]] |
 | Multi-module Android | Опыт с модульными проектами | Android docs |
-| **CS: DAG и инкрементальные вычисления** | Почему Gradle быстрый | [[cs-dag-incremental]] |
+| **CS: DAG и инкрементальные вычисления** | Почему Gradle быстрый | cs-dag-incremental |
 
 ## Терминология
 

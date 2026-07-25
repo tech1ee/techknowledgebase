@@ -46,7 +46,7 @@ next_review:
 | KMP Overview | Что такое KMP | [[kmp-overview]] |
 | Architecture | Паттерны архитектуры | [[kmp-architecture-patterns]] |
 | Production | Готовность к релизу | [[kmp-production-checklist]] |
-| **CS: Survivorship Bias** | Критический анализ кейсов | [[cs-survivorship-bias]] |
+| **CS: Survivorship Bias** | Критический анализ кейсов | cs-survivorship-bias |
 
 
 ## Теоретические основы

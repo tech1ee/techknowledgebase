@@ -68,7 +68,7 @@ Property wrappers в Swift формализуют паттерн «обёртк�
 
 ### Связь с CS-фундаментом
 
-- [[functional-reactive-programming]] — теоретическая основа реактивного управления состоянием
+- functional-reactive-programming — теоретическая основа реактивного управления состоянием
 - [[ios-swiftui]] — практическое использование property wrappers в SwiftUI
 - [[android-state-management]] — аналогичные паттерны в Android (ViewModel, StateFlow)
 

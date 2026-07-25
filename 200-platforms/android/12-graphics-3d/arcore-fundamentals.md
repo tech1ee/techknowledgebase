@@ -144,7 +144,7 @@ val matrix = FloatArray(16)
 pose.toMatrix(matrix, 0)  // column-major 4x4
 ```
 
-Import в [[kotlin-math]]: remember xyzw vs wxyz different (см. [[quaternions-and-rotations#Representation ARCore]]).
+Import в kotlin-math: remember xyzw vs wxyz different (см. quaternions-and-rotations#Representation ARCore).
 
 ### Trackable
 

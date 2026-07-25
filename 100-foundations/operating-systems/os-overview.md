@@ -947,7 +947,7 @@ User Space (ring 3)           Kernel Space (ring 0)
 - [[android-threading]] — Main thread + Workers = scheduler ОС решает кому дать CPU
 
 **DevOps:**
-- [[os-virtualization]] → [[docker-kubernetes]] — контейнеры используют namespaces/cgroups, без понимания ОС трудно дебажить проблемы изоляции
+- [[os-virtualization]] → docker-kubernetes — контейнеры используют namespaces/cgroups, без понимания ОС трудно дебажить проблемы изоляции
 
 ---
 

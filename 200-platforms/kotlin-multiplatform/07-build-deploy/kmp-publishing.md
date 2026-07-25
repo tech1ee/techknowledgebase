@@ -45,7 +45,7 @@ next_review:
 | KMP project structure | Что публикуем | [[kmp-project-structure]] |
 | Maven/Gradle | Понимать repositories | Maven Central docs |
 | GPG/PGP | Подпись артефактов | GPG docs |
-| **CS: Package Management & Signatures** | Архитектура репозиториев | [[cs-package-management]] |
+| **CS: Package Management & Signatures** | Архитектура репозиториев | cs-package-management |
 
 ## Терминология
 

@@ -19,10 +19,6 @@ prerequisites:
   - "[[kmp-project-structure]]"
   - "[[kmp-expect-actual]]"
 cs-foundations:
-  - "[[relational-database-theory]]"
-  - "[[acid-transactions]]"
-  - "[[sql-query-optimization]]"
-  - "[[schema-migration-patterns]]"
   - "[[type-systems-theory]]"
 status: published
 reading_time: 47
@@ -43,11 +39,11 @@ next_review:
 
 | Тема | Зачем нужно | Где изучить | CS-фундамент |
 |------|-------------|-------------|--------------|
-| SQL основы | Запросы, JOIN, индексы | SQLite docs | [[relational-database-theory]] |
-| Kotlin Coroutines | Flow для реактивных данных | [[kotlin-coroutines]] | [[reactive-programming-paradigm]] |
+| SQL основы | Запросы, JOIN, индексы | SQLite docs | relational-database-theory |
+| Kotlin Coroutines | Flow для реактивных данных | [[kotlin-coroutines]] | reactive-programming-paradigm |
 | KMP структура | Source sets | [[kmp-project-structure]] | — |
 | expect/actual | Platform-specific drivers | [[kmp-expect-actual]] | — |
-| Транзакции | ACID, rollback | — | [[acid-transactions]] |
+| Транзакции | ACID, rollback | — | acid-transactions |
 
 ---
 
@@ -1125,10 +1121,10 @@ JOIN User ON Task.userId = User.id;
 
 | Концепция | Связь с SQLDelight | Где углубить |
 |-----------|-------------------|--------------|
-| [[relational-database-theory]] | Таблицы, отношения, нормализация | Stanford CS145 |
-| [[acid-transactions]] | transaction {}, rollback() | Database Internals book |
-| [[sql-query-optimization]] | Индексы, EXPLAIN QUERY PLAN | SQLite Query Planning |
-| [[schema-migration-patterns]] | .sqm файлы, версионирование | Evolutionary Database Design |
+| relational-database-theory | Таблицы, отношения, нормализация | Stanford CS145 |
+| acid-transactions | transaction {}, rollback() | Database Internals book |
+| sql-query-optimization | Индексы, EXPLAIN QUERY PLAN | SQLite Query Planning |
+| schema-migration-patterns | .sqm файлы, версионирование | Evolutionary Database Design |
 | [[type-systems-theory]] | Compile-time SQL verification | Types and Programming Languages |
 
 ---

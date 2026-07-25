@@ -21,11 +21,6 @@ prerequisites:
   - "[[kmp-project-structure]]"
   - "[[kmp-expect-actual]]"
 cs-foundations:
-  - "[[software-architecture-principles]]"
-  - "[[separation-of-concerns]]"
-  - "[[dependency-inversion-principle]]"
-  - "[[state-machines-theory]]"
-  - "[[unidirectional-data-flow]]"
 status: published
 reading_time: 47
 difficulty: 5
@@ -48,11 +43,11 @@ next_review:
 | Kotlin Coroutines | Async operations | [[kotlin-coroutines]] |
 | StateFlow/SharedFlow | State management | [[kotlin-flow]] |
 | KMP Project Structure | Source sets | [[kmp-project-structure]] |
-| Compose Basics | UI framework | [[compose-basics]] |
+| Compose Basics | UI framework | compose-basics |
 | **CS-foundations** | | |
 | SOLID Principles | Dependency Inversion in layers | [[solid-principles]] |
-| Finite State Machines | Понимание MVI pattern | [[state-machines-theory]] |
-| Separation of Concerns | Слоистая архитектура | [[separation-of-concerns]] |
+| Finite State Machines | Понимание MVI pattern | state-machines-theory |
+| Separation of Concerns | Слоистая архитектура | separation-of-concerns |
 
 ---
 
@@ -1052,10 +1047,10 @@ class LogoutUseCase(
 
 | Тема | Почему важно | Где изучить |
 |------|--------------|-------------|
-| Finite State Machines | MVI = FSM implementation | [[state-machines-theory]] |
+| Finite State Machines | MVI = FSM implementation | state-machines-theory |
 | SOLID Principles | Clean Architecture foundation | [[solid-principles]] |
-| Separation of Concerns | Layer isolation | [[separation-of-concerns]] |
-| Dependency Inversion | Repository pattern | [[dependency-inversion-principle]] |
+| Separation of Concerns | Layer isolation | separation-of-concerns |
+| Dependency Inversion | Repository pattern | dependency-inversion-principle |
 | Pure Functions | Reducer predictability | [[functional-programming]] |
 
 ---

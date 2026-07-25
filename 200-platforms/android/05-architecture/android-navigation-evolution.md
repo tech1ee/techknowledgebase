@@ -38,7 +38,7 @@ next_review:
 | Activity Lifecycle | Навигация тесно связана с lifecycle, нужно понимать callbacks | [[android-activity-lifecycle]] |
 | Fragments basics | Большинство подходов используют fragments | [[android-app-components]] |
 | Compose basics | Для понимания Compose Navigation | [[android-compose]] |
-| **CS: Stack (LIFO)** | Back stack — это stack, навигация = push/pop | [[cs-data-structures]] |
+| **CS: Stack (LIFO)** | Back stack — это stack, навигация = push/pop | cs-data-structures |
 
 ---
 

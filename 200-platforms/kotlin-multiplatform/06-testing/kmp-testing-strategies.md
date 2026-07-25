@@ -14,11 +14,6 @@ prerequisites:
   - "[[kmp-getting-started]]"
   - "[[kmp-unit-testing]]"
 cs-foundations:
-  - "[[testing-pyramid-theory]]"
-  - "[[test-driven-development]]"
-  - "[[mock-stub-fake-patterns]]"
-  - "[[code-coverage-theory]]"
-  - "[[continuous-integration]]"
 related:
   - "[[kmp-overview]]"
   - "[[kmp-unit-testing]]"
@@ -45,9 +40,9 @@ next_review:
 | Unit testing | Базовые концепции | Любой testing guide |
 | KMP структура | Source sets | [[kmp-project-structure]] |
 | Coroutines | Тестирование Flow | [[kotlin-coroutines]] |
-| Test Pyramid Theory | Понимание соотношения тестов | [[testing-pyramid-theory]] |
-| Mock/Stub/Fake | Типы test doubles | [[mock-stub-fake-patterns]] |
-| Code Coverage | Метрики покрытия | [[code-coverage-theory]] |
+| Test Pyramid Theory | Понимание соотношения тестов | testing-pyramid-theory |
+| Mock/Stub/Fake | Типы test doubles | mock-stub-fake-patterns |
+| Code Coverage | Метрики покрытия | code-coverage-theory |
 
 ---
 

@@ -1098,9 +1098,9 @@ struct MyView: View {
 
 ## Related Notes
 - [[android-architecture-evolution]] - сравнение с Android подходами
-- [[swiftui-performance-optimization]] - оптимизация SwiftUI
-- [[ios-testing-strategies]] - тестирование разных архитектур
-- [[dependency-injection-patterns]] - DI в iOS
+- swiftui-performance-optimization - оптимизация SwiftUI
+- ios-testing-strategies - тестирование разных архитектур
+- dependency-injection-patterns - DI в iOS
 
 ---
 

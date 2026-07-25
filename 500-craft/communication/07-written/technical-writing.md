@@ -993,7 +993,7 @@ function process(data) {
 
 ### Unlocks
 - [[async-communication]] — documentation as async tool
-- [[onboarding-guide]] — documentation for new hires
+- onboarding-guide — documentation for new hires
 
 ### Интеграция
 - [[giving-feedback]] — feedback на documentation

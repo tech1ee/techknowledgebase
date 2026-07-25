@@ -2452,14 +2452,14 @@ class LocationLifecycleObserver : DefaultLifecycleObserver {
 
 - [[ios-viewcontroller-lifecycle]] — Детальное руководство по UIViewController lifecycle
 - [[android-activity-lifecycle]] — Полный lifecycle Activity и Fragment
-- [[ios-app-lifecycle]] — Application lifecycle на iOS
-- [[android-app-lifecycle]] — Application lifecycle на Android
-- [[process-death]] — Глубокое погружение в process death
-- [[state-restoration]] — Техники восстановления состояния
-- [[kmp-lifecycle]] — Lifecycle в Kotlin Multiplatform
-- [[swiftui-lifecycle]] — Lifecycle в SwiftUI
-- [[compose-lifecycle]] — Lifecycle в Jetpack Compose
-- [[memory-management-mobile]] — Управление памятью на мобильных платформах
+- ios-app-lifecycle — Application lifecycle на iOS
+- android-app-lifecycle — Application lifecycle на Android
+- process-death — Глубокое погружение в process death
+- state-restoration — Техники восстановления состояния
+- kmp-lifecycle — Lifecycle в Kotlin Multiplatform
+- swiftui-lifecycle — Lifecycle в SwiftUI
+- compose-lifecycle — Lifecycle в Jetpack Compose
+- memory-management-mobile — Управление памятью на мобильных платформах
 
 ---
 

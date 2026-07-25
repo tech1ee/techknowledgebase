@@ -44,7 +44,7 @@ related:
 | Тема | Зачем нужна | Где изучить |
 |------|-------------|-------------|
 | **Базовый Java** | Интерфейсы, классы | Любой курс по Java |
-| **JAR файлы** | Понимание структуры JAR | [[java-build-tools]] |
+| **JAR файлы** | Понимание структуры JAR | java-build-tools |
 | **Classpath** | Как JVM ищет классы | [[jvm-class-loader-deep-dive]] |
 | **Reflection** | Основы динамической загрузки | [[jvm-reflection-api]] |
 

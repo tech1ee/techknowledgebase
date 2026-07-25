@@ -50,8 +50,8 @@ next_review:
 | **GC (Garbage Collection)** | Memory management в JVM | [[garbage-collection-explained]] |
 | Android Development | Базовое понимание Android | [Android Basics](https://developer.android.com/courses) |
 | Kotlin Coroutines | Async код в KMP | [[kotlin-coroutines]] |
-| Jetpack Compose | UI в Android | [[compose-basics]] |
-| Gradle Kotlin DSL | Конфигурация проекта | [[gradle-kotlin-dsl]] |
+| Jetpack Compose | UI в Android | compose-basics |
+| Gradle Kotlin DSL | Конфигурация проекта | gradle-kotlin-dsl |
 | KMP Project Structure | Основы KMP | [[kmp-project-structure]] |
 
 > **Рекомендация:** Для понимания ПОЧЕМУ Android — идеальный target для KMP, прочитай CS-фундамент о JVM и bytecode. Это объяснит архитектурные преимущества.

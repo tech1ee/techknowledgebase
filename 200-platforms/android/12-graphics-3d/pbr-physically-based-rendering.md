@@ -13,7 +13,6 @@ tags:
   - level/advanced
 related:
   - "[[lighting-models-lambert-phong-blinn]]"
-  - "[[image-based-lighting-ibl]]"
   - "[[filament-architecture-deep]]"
   - "[[vectors-in-3d-graphics]]"
   - "[[android-graphics-3d-moc]]"
@@ -320,10 +319,10 @@ Simplification paths:
 ## Связь
 
 [[lighting-models-lambert-phong-blinn]] — classical predecessors.
-[[image-based-lighting-ibl]] — IBL detail.
+image-based-lighting-ibl — IBL detail.
 [[filament-architecture-deep]] — Google реализация.
 [[mobile-lighting-tradeoffs]] — choice on mobile.
-[[normal-bump-parallax-mapping]] — normal maps — part of PBR workflow.
+normal-bump-parallax-mapping — normal maps — part of PBR workflow.
 [[gltf-2-format-deep]] — material textures.
 
 ---
@@ -366,10 +365,10 @@ Surface = millions of tiny perfectly-flat mirrors. Distribution of their orienta
 
 | Направление | Куда |
 |---|---|
-| IBL detail | [[image-based-lighting-ibl]] |
+| IBL detail | image-based-lighting-ibl |
 | Filament implementation | [[filament-architecture-deep]] |
 | Mobile optimization | [[mobile-lighting-tradeoffs]] |
-| Normal maps | [[normal-bump-parallax-mapping]] |
+| Normal maps | normal-bump-parallax-mapping |
 
 ---
 

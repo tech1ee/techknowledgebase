@@ -22,10 +22,6 @@ prerequisites:
   - "[[compose-mp-overview]]"
   - "[[kmp-desktop-jvm]]"
 cs-foundations:
-  - "[[jvm-internals]]"
-  - "[[graphics-apis-fundamentals]]"
-  - "[[native-packaging-distribution]]"
-  - "[[gui-frameworks-history]]"
 status: published
 reading_time: 51
 difficulty: 5
@@ -47,11 +43,11 @@ next_review:
 |------|-------------|-------------|
 | Compose Multiplatform Basics | Основы CMP | [[compose-mp-overview]] |
 | JVM/Kotlin | Базовый Kotlin | [[kotlin-overview]] |
-| Gradle | Сборка проекта | [[gradle-kotlin-dsl]] |
+| Gradle | Сборка проекта | gradle-kotlin-dsl |
 | KMP Desktop Integration | Платформа Desktop | [[kmp-desktop-jvm]] |
-| **CS: JVM Internals** | JDK modules, jpackage | [[jvm-internals]] |
-| **CS: Graphics APIs** | OpenGL, Metal, Vulkan | [[graphics-apis-fundamentals]] |
-| **CS: GUI History** | Swing/AWT legacy | [[gui-frameworks-history]] |
+| **CS: JVM Internals** | JDK modules, jpackage | jvm-internals |
+| **CS: Graphics APIs** | OpenGL, Metal, Vulkan | graphics-apis-fundamentals |
+| **CS: GUI History** | Swing/AWT legacy | gui-frameworks-history |
 
 ---
 
@@ -1168,12 +1164,12 @@ jobs:
 
 | Концепция | Зачем изучать | Где применяется |
 |-----------|--------------|-----------------|
-| [[jvm-internals]] | jlink, jpackage, modules | Native packaging |
-| [[graphics-apis-fundamentals]] | OpenGL, Metal, Direct3D | GPU rendering |
-| [[gui-frameworks-history]] | Swing, AWT, WinForms | Interop понимание |
-| [[native-packaging-distribution]] | Installers, signing | jpackage, Conveyor |
-| [[process-memory-management]] | JVM heap, native memory | Performance tuning |
-| [[cross-platform-development]] | Shared code strategies | Code organization |
+| jvm-internals | jlink, jpackage, modules | Native packaging |
+| graphics-apis-fundamentals | OpenGL, Metal, Direct3D | GPU rendering |
+| gui-frameworks-history | Swing, AWT, WinForms | Interop понимание |
+| native-packaging-distribution | Installers, signing | jpackage, Conveyor |
+| process-memory-management | JVM heap, native memory | Performance tuning |
+| cross-platform-development | Shared code strategies | Code organization |
 
 ---
 

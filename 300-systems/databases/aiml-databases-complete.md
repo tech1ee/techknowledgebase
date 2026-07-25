@@ -66,7 +66,7 @@ next_review:
 | --------------- | ------------------------------------------- | ----------------------------------- |
 | **Embeddings**  | Понимание что такое векторные представления | [[embeddings-complete-guide]]       |
 | **LLM basics**  | Что такое GPT, RAG, промпты                 | [[llm-fundamentals]]                |
-| **Python**      | Код примеры на Python                       | [[python-basics]]                   |
+| **Python**      | Код примеры на Python                       | python-basics                   |
 | **Базы данных** | Понимание индексов, запросов                | [[databases-fundamentals-complete]] |
 
 ### Для кого этот материал

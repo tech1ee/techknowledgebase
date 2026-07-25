@@ -635,7 +635,7 @@ model = FastLanguageModel.get_peft_model(
 - [[ai-ml-overview-v2]] — обзор AI Engineering
 - [[ai-engineering-moc]] — Map of Content
 - [[rag-advanced-techniques]] — альтернатива fine-tuning
-- [[ai-testing-evaluation]] — как оценить результат
+- ai-testing-evaluation — как оценить результат
 - [[ai-devops-deployment]] — деплой fine-tuned моделей
 - [[ai-data-preparation]] — подготовка данных
 

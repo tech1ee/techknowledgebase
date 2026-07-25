@@ -19,9 +19,6 @@ tags:
   - level/intermediate
 related:
   - "[[android-app-components]]"
-  - "[[ios-view-controllers]]"
-  - "[[swiftui-app-lifecycle]]"
-  - "[[ios-scene-delegate]]"
 prerequisites:
   - "[[ios-overview]]"
 ---
@@ -84,8 +81,8 @@ Apple систематически применяет delegation во всех �
 
 ### Связь с CS-фундаментом
 
-- [[state-machines]] — формальная теория конечных автоматов, применимая к lifecycle
-- [[event-driven-programming]] — событийная модель, лежащая в основе RunLoop
+- state-machines — формальная теория конечных автоматов, применимая к lifecycle
+- event-driven-programming — событийная модель, лежащая в основе RunLoop
 - [[android-app-components]] — альтернативная component-based модель Android для сравнения
 
 ---

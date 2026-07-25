@@ -166,7 +166,7 @@ difficulty: 5
 
 - **Translate не действует на направления.** Translate-матрица умножает `(dx, dy, dz, 0)` — получаем `(dx, dy, dz, 0)`. Четвёртая компонента нулевая, и четвёртый столбец матрицы (содержащий tx, ty, tz) не даёт вклада. Направление света не сдвигается, когда сдвигается сцена.
 - **Direction light vs point light.** В shader направление directional light (солнце) хранится как `vec4(dir, 0)` или `vec3 dir` без translate. Position of point light — `vec4(pos, 1)` с translate.
-- **Нормали.** Normal — направление, `w = 0`. Translate не действует. Но rotate и scale — действуют, причём неоднородно при non-uniform scale (см. [[matrices-for-transformations#Non-uniform scale и нормали|нормальная матрица]]).
+- **Нормали.** Normal — направление, `w = 0`. Translate не действует. Но rotate и scale — действуют, причём неоднородно при non-uniform scale (см. нормальная матрица).
 
 Путаница `w` — один из самых частых production-багов. glTF спецификация хранит positions как `vec3`, и runtime (Filament, SceneView) сам добавляет `w = 1` при передаче в shader. Normals аналогично — `vec3`, GPU добавляет `w = 0`. Но в custom кода легко ошибиться: `mat4 * vec4(normal, 1)` вместо `mat4 * vec4(normal, 0)` — и нормали сдвигаются, что бессмысленно.
 
@@ -598,7 +598,7 @@ void main() {
 
 **Почему происходит:** `vec4(normal, 0)` трансформируется матрицей с non-uniform scale. Получается «нормаль» неверная.
 
-**Как избежать:** отдельная нормальная матрица — transpose(inverse(M_upper3x3)) — см. [[matrices-for-transformations#Non-uniform scale и нормали]].
+**Как избежать:** отдельная нормальная матрица — transpose(inverse(M_upper3x3)) — см. matrices-for-transformations#Non-uniform scale и нормали.
 
 ### Когда НЕ применяется
 
@@ -624,7 +624,7 @@ void main() {
 
 [[arcore-fundamentals]] — ARCore Pose как 4×4 однородная матрица.
 
-[[shadow-mapping-on-mobile]] — projective texturing использует shadow coord в 4D с явным divide в fragment shader.
+shadow-mapping-on-mobile — projective texturing использует shadow coord в 4D с явным divide в fragment shader.
 
 ---
 
@@ -727,7 +727,7 @@ August Möbius в 1827 году в книге «Der barycentrische Calcul» — 
 | Альтернатива для вращений | [[quaternions-and-rotations]] | Кватернионы компактнее 4×4 для rotation |
 | Where homogeneous lives in shader | [[shader-programming-fundamentals]] | `vec4`, `gl_Position`, perspective-correct varying |
 | Depth precision после divide | [[z-buffer-and-depth-testing]] | z-fighting и reverse-Z как следствие перспективы |
-| Projective texturing | [[shadow-mapping-on-mobile]] | Shadow coord в 4D с явным divide |
+| Projective texturing | shadow-mapping-on-mobile | Shadow coord в 4D с явным divide |
 
 ---
 

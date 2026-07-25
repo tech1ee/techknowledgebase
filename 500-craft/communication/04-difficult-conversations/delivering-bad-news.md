@@ -683,7 +683,7 @@ cancelled из-за pivot в стратегии компании.
 
 ### Эта тема открывает
 - [[conflict-resolution]] — aftermath management
-- [[crisis-communication]] — broader crisis skills
+- crisis-communication — broader crisis skills
 
 ### Связанные навыки
 - [[performance-conversations]] — PIP leads to termination

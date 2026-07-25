@@ -73,7 +73,7 @@ next_review:
 
 > Firebase Authentication реализует стандарты **OAuth 2.0** (RFC 6749, Hardt, 2012) и **OpenID Connect** (2014) для федеративной аутентификации. Ключевое понятие — **identity token** (JWT, RFC 7519): self-contained signed claim о личности пользователя, верифицируемый без обращения к серверу авторизации.
 
-> **Связь**: BaaS → [[cloud-fundamentals]], Eventual Consistency → [[database-design-optimization]], OAuth → [[security-concepts]]
+> **Связь**: BaaS → cloud-fundamentals, Eventual Consistency → [[database-design-optimization]], OAuth → security-concepts
 
 ---
 

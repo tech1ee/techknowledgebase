@@ -1302,8 +1302,8 @@ if let url = URL(string: UIApplication.openSettingsURLString) {
 
 - [[ios-permissions-security]] — детальное руководство по iOS permissions
 - [[android-permissions-security]] — детальное руководство по Android permissions
-- [[kmp-platform-specific]] — expect/actual patterns в KMP
-- [[privacy-by-design]] — принципы проектирования с учётом приватности
+- kmp-platform-specific — expect/actual patterns в KMP
+- privacy-by-design — принципы проектирования с учётом приватности
 
 ---
 

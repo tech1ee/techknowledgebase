@@ -1222,7 +1222,7 @@ Reasoning: сложная математика, scientific analysis, multi-step 
 |-------------|------|-------|
 | Следующий шаг | [[models-landscape]] | Контекст reasoning-моделей среди всего ландшафта LLM |
 | Углубиться | [[llm-fundamentals]] | Архитектурные основы: RLHF, DPO, MoE -- база для reasoning |
-| Смежная тема | [[algorithms]] | Алгоритмическое мышление -- то, чему учатся reasoning-модели |
+| Смежная тема | algorithms | Алгоритмическое мышление -- то, чему учатся reasoning-модели |
 | Обзор | [[ai-engineering-moc]] | Вернуться к карте раздела AI Engineering |
 
 *Проверено: 2026-01-09*

@@ -20,9 +20,6 @@ tags:
 cs-foundations: [[reference-counting-arc]]
 related:
   - "[[android-process-memory]]"
-  - "[[swift-value-types]]"
-  - "[[instruments-profiling]]"
-  - "[[ios-performance]]"
 prerequisites:
   - "[[ios-overview]]"
   - "[[ios-app-components]]"
@@ -1101,7 +1098,7 @@ DispatchQueue.global().async {
 
 **[[reference-counting-arc]]** — данная статья из CS Foundations описывает теоретические основы подсчёта ссылок: алгоритмы, проблема циклических ссылок, сравнение с tracing GC. Изучение теории помогает глубоко понять, почему ARC работает именно так, и предсказывать поведение системы в edge cases (autorelease pools, side-table хранение счётчиков). Рекомендуется как теоретический фундамент перед практическим применением ARC в iOS.
 
-**[[swift-value-types]]** — value types (struct, enum) аллоцируются на стеке и не участвуют в ARC, что делает их значительно эффективнее для кратковременных данных. Понимание различий между stack allocation (value types) и heap allocation (reference types) является ключом к оптимизации памяти в iOS-приложениях. Copy-on-write семантика стандартных коллекций Swift объединяет преимущества обоих подходов.
+**swift-value-types** — value types (struct, enum) аллоцируются на стеке и не участвуют в ARC, что делает их значительно эффективнее для кратковременных данных. Понимание различий между stack allocation (value types) и heap allocation (reference types) является ключом к оптимизации памяти в iOS-приложениях. Copy-on-write семантика стандартных коллекций Swift объединяет преимущества обоих подходов.
 
 ## Источники
 

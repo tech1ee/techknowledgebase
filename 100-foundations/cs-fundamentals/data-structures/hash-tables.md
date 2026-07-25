@@ -20,18 +20,14 @@ teaches:
   - O(1)-lookup
   - key-value-storage
 unlocks:
-  - "[[lru-cache]]"
   - "[[two-pointers-pattern]]"
-  - "[[frequency-counting]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
   - interview
 related:
-  - "[[lru-cache]]"
   - "[[two-pointers-pattern]]"
-  - "[[frequency-counting]]"
 
 reading_time: 76
 difficulty: 5
@@ -1397,7 +1393,7 @@ Map<Integer, String> map = new HashMap<>(1024, 0.75f);
 
 | Ситуация | Лучше использовать |
 |----------|-------------------|
-| Нужен упорядоченный обход | [[TreeMap]] (Java), sorted dict |
+| Нужен упорядоченный обход | TreeMap (Java), sorted dict |
 | Нужен range query (от A до B) | [[segment-tree]], balanced BST |
 | Мало памяти | Array с binary search |
 | Ключи нельзя хешировать | Balanced BST |
@@ -1582,23 +1578,23 @@ fun subarraySum(nums: IntArray, k: Int): Int {
 - [[big-o-complexity]] — понимание O(1) vs O(n)
 
 ### Эта тема открывает (изучить ПОСЛЕ)
-- [[lru-cache]] — классическая задача Hash + LinkedList
+- lru-cache — классическая задача Hash + LinkedList
 - [[two-pointers-pattern]] — часто комбинируется с hash lookup
 - [[sliding-window-pattern]] — hash для tracking элементов в окне
 
 ### Связанные паттерны
-- [[frequency-counting]] — подсчёт частот через HashMap
-- [[prefix-sum]] — комбинируется с hash для subarray задач
+- frequency-counting — подсчёт частот через HashMap
+- prefix-sum — комбинируется с hash для subarray задач
 
 ---
 
 ## Связь с другими темами
 
-**[[lru-cache]]** --- классическая комбинация HashMap + DoublyLinkedList, дающая O(1) для операций get и put. HashMap обеспечивает мгновенный доступ к узлу по ключу, а двусвязный список поддерживает порядок использования --- последний запрошенный элемент перемещается в голову, а при переполнении удаляется хвост. Эта задача --- одна из самых частых на собеседованиях (LeetCode #146) и демонстрирует силу комбинирования структур данных.
+**lru-cache** --- классическая комбинация HashMap + DoublyLinkedList, дающая O(1) для операций get и put. HashMap обеспечивает мгновенный доступ к узлу по ключу, а двусвязный список поддерживает порядок использования --- последний запрошенный элемент перемещается в голову, а при переполнении удаляется хвост. Эта задача --- одна из самых частых на собеседованиях (LeetCode #146) и демонстрирует силу комбинирования структур данных.
 
 **[[two-pointers-pattern]]** --- hash lookup часто выступает альтернативой одному из указателей в паттерне two pointers. Классический пример --- задача Two Sum: через отсортированный массив + два указателя решается за O(n), но hash map позволяет обойтись без сортировки и также получить O(n). Выбор между подходами зависит от ограничений: hash требует O(n) памяти, two pointers --- предварительной сортировки O(n log n).
 
-**[[frequency-counting]]** --- HashMap является основным инструментом для подсчёта частот элементов. Паттерн `map[key] = map.getOrDefault(key, 0) + 1` используется в десятках задач: анаграммы, majority element, top-K frequent. Frequency map также лежит в основе паттерна sliding window с переменным размером окна, где map отслеживает состав текущего окна.
+**frequency-counting** --- HashMap является основным инструментом для подсчёта частот элементов. Паттерн `map[key] = map.getOrDefault(key, 0) + 1` используется в десятках задач: анаграммы, majority element, top-K frequent. Frequency map также лежит в основе паттерна sliding window с переменным размером окна, где map отслеживает состав текущего окна.
 
 ---
 
@@ -1684,7 +1680,7 @@ HashSet хранит только ключи (без значений). Внут
 
 
 *Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция хеширования, типичные ошибки, 4 ментальные модели)*
-*Отчёт: [[docs/research/2025-12-29-hash-tables-teaching.md]]*
+*Отчёт: 2025-12-29-hash-tables-teaching*
 
 ---
 

@@ -645,7 +645,7 @@ Bowlby (1969) и Ainsworth (1978) показали, что потребност�
 
 ### Эта тема открывает
 - [[conflict-resolution]] — empathy de-escalates conflicts
-- [[difficult-conversations]] — empathy как foundation
+- difficult-conversations — empathy как foundation
 
 ### Связанные навыки
 - [[giving-feedback]] — empathy перед критикой
@@ -742,7 +742,7 @@ Reflection — отзеркаливание услышанных эмоций о
 |-------------|------|-------|
 | Фундамент слушания | [[active-listening]] | Prerequisite — базовые техники (paraphrasing, clarifying), на которых строится empathetic listening |
 | Разрешение конфликтов | [[conflict-resolution]] | Empathetic listening — главный инструмент de-escalation; здесь — полный процесс медиации |
-| Сложные разговоры | [[difficult-conversations]] | Empathy как foundation для увольнений, performance issues, bad news delivery |
+| Сложные разговоры | difficult-conversations | Empathy как foundation для увольнений, performance issues, bad news delivery |
 | Обратная связь | [[giving-feedback]] | Как встроить validation и empathy перед критикой, чтобы feedback был принят |
 | Приём критики | [[receiving-feedback]] | Self-empathy — применение тех же принципов к себе при получении критики |
 | Удалённая коммуникация | [[remote-team-communication]] | Empathetic listening в async/remote контексте — без body language и с задержкой |

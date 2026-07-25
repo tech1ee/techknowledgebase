@@ -45,7 +45,7 @@ next_review:
 | Project Structure | Структура shared модуля | [[kmp-project-structure]] |
 | iOS Integration | Интеграция в Xcode | [[kmp-ios-deep-dive]] |
 | Clean Architecture | Понимать слои | Architecture patterns |
-| **CS: Strangler Fig Pattern** | Стратегия безопасной миграции | [[cs-strangler-fig]] |
+| **CS: Strangler Fig Pattern** | Стратегия безопасной миграции | cs-strangler-fig |
 
 
 ## Теоретические основы

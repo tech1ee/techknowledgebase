@@ -158,7 +158,7 @@ communication/
 |----------|--------|----------|
 | [[negotiation-fundamentals]] | 🟢 | BATNA, ZOPA, Anchoring, Interests vs Positions |
 | [[negotiation-frameworks]] | 🟢 | Harvard method, principled negotiation |
-| [[salary-negotiation]] | 🟢 | Существует в [[career/interview/negotiation]] |
+| salary-negotiation | 🟢 | Существует в [[career/interview/negotiation]] |
 | [[stakeholder-negotiation]] | 🟢 | С руководством, клиентами, другими командами |
 
 **Зачем:** Без навыка переговоров — "оставляешь деньги на столе" в каждом разговоре.

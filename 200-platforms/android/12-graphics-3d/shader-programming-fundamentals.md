@@ -135,7 +135,7 @@ GPU side:
 - **`mediump`** — 16-bit float (half).
 - **`lowp`** — 10-bit fixed (deprecated, treated as mediump).
 
-Для mobile — использовать `mediump` где можно, уменьшает register pressure (см. [[gpu-architecture-fundamentals#Register pressure]]). `highp` для positions, normals в world space.
+Для mobile — использовать `mediump` где можно, уменьшает register pressure (см. gpu-architecture-fundamentals#Register pressure). `highp` для positions, normals в world space.
 
 ---
 
@@ -380,7 +380,7 @@ Allows custom visual effects в Compose UI without full Vulkan pipeline.
 - [[glsl-language-deep]] — syntax, types, operators.
 - [[spir-v-and-compilation]] — compilation pipeline.
 - [[vertex-and-fragment-shaders-by-example]] — practical examples.
-- [[compute-shaders-on-mobile]] — compute для mobile.
+- compute-shaders-on-mobile — compute для mobile.
 - [[agsl-runtime-shader-compose]] — AGSL с Compose.
 - [[shader-compilation-jitter-mitigation]] — production-critical issue.
 

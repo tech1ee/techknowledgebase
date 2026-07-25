@@ -140,7 +140,7 @@ Unity, Unreal, Godot все support. Filament — через IBL probes.
 
 ## Shadow strategies
 
-**Real-time shadow maps** (см. [[shadow-mapping-on-mobile]]):
+**Real-time shadow maps** (см. shadow-mapping-on-mobile):
 - Expensive на mobile.
 - Quality issues (acne, PCF).
 - Use sparingly (1 shadow-casting light).
@@ -268,7 +268,7 @@ Deferred requires multiple render targets (G-buffer 3-4 attachments). На TBR �
 [[lighting-models-lambert-phong-blinn]] — simpler alternatives.
 [[gpu-architecture-fundamentals]] — register pressure, occupancy.
 [[thermal-throttling-and-adpf]] — thermal implications.
-[[image-based-lighting-ibl]] — IBL detail.
+image-based-lighting-ibl — IBL detail.
 
 ---
 
@@ -292,8 +292,8 @@ Deferred requires multiple render targets (G-buffer 3-4 attachments). На TBR �
 | Направление | Куда |
 |---|---|
 | PBR theory | [[pbr-physically-based-rendering]] |
-| IBL | [[image-based-lighting-ibl]] |
-| Shadows | [[shadow-mapping-on-mobile]] |
+| IBL | image-based-lighting-ibl |
+| Shadows | shadow-mapping-on-mobile |
 
 ---
 

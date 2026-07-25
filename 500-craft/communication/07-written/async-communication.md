@@ -883,7 +883,7 @@ ASYNC + SYNC BALANCE:
 - [[cultural-dimensions]] — cross-cultural async
 
 ### Интеграция
-- [[time-management]] — focus time protection
+- time-management — focus time protection
 - [[giving-feedback]] — async feedback
 
 ---

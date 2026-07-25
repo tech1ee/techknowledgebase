@@ -21,10 +21,6 @@ prerequisites:
   - "[[kmp-expect-actual]]"
   - "[[kmp-architecture-patterns]]"
 cs-foundations:
-  - "[[inversion-of-control]]"
-  - "[[dependency-inversion-principle]]"
-  - "[[object-lifecycle-management]]"
-  - "[[service-locator-vs-di]]"
 status: published
 reading_time: 38
 difficulty: 5
@@ -49,8 +45,8 @@ next_review:
 | Interfaces | Абстракции | [[kotlin-overview]] |
 | **CS-foundations** | | |
 | SOLID Principles | DIP в архитектуре | [[solid-principles]] |
-| Inversion of Control | Базовая концепция DI | [[inversion-of-control]] |
-| Object Lifecycle | Scopes и время жизни | [[object-lifecycle-management]] |
+| Inversion of Control | Базовая концепция DI | inversion-of-control |
+| Object Lifecycle | Scopes и время жизни | object-lifecycle-management |
 
 ---
 
@@ -1051,11 +1047,11 @@ Manual DI + interfaces + expect/actual — полноценное решение
 
 | Тема | Почему важно | Где изучить |
 |------|--------------|-------------|
-| Inversion of Control | Основа DI паттерна | [[inversion-of-control]] |
+| Inversion of Control | Основа DI паттерна | inversion-of-control |
 | Dependency Inversion Principle | SOLID "D" | [[solid-principles]] |
-| Object Lifecycle | Scopes и memory management | [[object-lifecycle-management]] |
-| Service Locator Pattern | Koin под капотом | [[service-locator-vs-di]] |
-| Reflection vs Code Generation | Runtime vs compile-time | [[metaprogramming-basics]] |
+| Object Lifecycle | Scopes и memory management | object-lifecycle-management |
+| Service Locator Pattern | Koin под капотом | service-locator-vs-di |
+| Reflection vs Code Generation | Runtime vs compile-time | metaprogramming-basics |
 
 ---
 

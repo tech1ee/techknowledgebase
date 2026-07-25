@@ -22,10 +22,7 @@ prerequisites:
   - "[[kotlin-coroutines]]"
   - "[[kotlin-flow]]"
 cs-foundations:
-  - "[[reactive-programming-paradigm]]"
   - "[[observer-pattern]]"
-  - "[[immutability-principles]]"
-  - "[[concurrency-primitives]]"
 status: published
 reading_time: 41
 difficulty: 5
@@ -47,11 +44,11 @@ next_review:
 |------|-------------|-------------|
 | Kotlin Coroutines | Async operations | [[kotlin-coroutines]] |
 | Kotlin Flow | Reactive streams | [[kotlin-flow]] |
-| Compose Basics | UI state | [[compose-basics]] |
+| Compose Basics | UI state | compose-basics |
 | **CS-foundations** | | |
 | Observer Pattern | Основа reactive UI | [[observer-pattern]] |
-| Immutability | Predictable state updates | [[immutability-principles]] |
-| Concurrency | Thread-safe state | [[concurrency-primitives]] |
+| Immutability | Predictable state updates | immutability-principles |
+| Concurrency | Thread-safe state | concurrency-primitives |
 
 ---
 
@@ -1017,9 +1014,9 @@ withContext(Dispatchers.Main.immediate) {
 | Тема | Почему важно | Где изучить |
 |------|--------------|-------------|
 | Observer Pattern | Основа reactive UI | [[observer-pattern]] |
-| Immutability | Predictable state updates | [[immutability-principles]] |
-| Concurrency | Thread-safe operations | [[concurrency-primitives]] |
-| Hot vs Cold Streams | StateFlow vs Flow | [[reactive-programming-paradigm]] |
+| Immutability | Predictable state updates | immutability-principles |
+| Concurrency | Thread-safe operations | concurrency-primitives |
+| Hot vs Cold Streams | StateFlow vs Flow | reactive-programming-paradigm |
 | Structural Sharing | Efficient copy() | [[persistent-structures]] |
 
 ---

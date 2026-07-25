@@ -19,8 +19,6 @@ tags:
   - level/intermediate
 related:
   - "[[ios-architecture-patterns]]"
-  - "[[ios-performance-optimization]]"
-  - "[[ios-migration-strategies]]"
 prerequisites:
   - "[[ios-overview]]"
   - "[[ios-uikit-fundamentals]]"
@@ -66,7 +64,7 @@ SwiftUI использует механизм *structural diffing* для опр
 
 ### Связь с CS-фундаментом
 
-- [[functional-reactive-programming]] — теоретическая база декларативных UI
+- functional-reactive-programming — теоретическая база декларативных UI
 - [[ios-swiftui]] — детальное изучение SwiftUI
 - [[ios-uikit-fundamentals]] — детальное изучение UIKit
 
@@ -1672,26 +1670,26 @@ struct CheckoutWrapper: UIViewControllerRepresentable {
 
 - [[ios-architecture-patterns]] — MVVM, Clean Architecture, Coordinator
 - [[ios-state-management]] — @State, @Binding, Combine, TCA
-- [[ios-navigation-patterns]] — NavigationStack vs UINavigationController
-- [[ios-performance-optimization]] — Instruments, memory profiling
-- [[ios-testing-strategies]] — Unit tests, UI tests, Preview tests
+- ios-navigation-patterns — NavigationStack vs UINavigationController
+- ios-performance-optimization — Instruments, memory profiling
+- ios-testing-strategies — Unit tests, UI tests, Preview tests
 - [[ios-async-await]] — Modern concurrency в SwiftUI и UIKit
-- [[ios-combine-framework]] — Reactive programming для SwiftUI
-- [[ios-core-animation]] — Custom animations в UIKit
+- ios-combine-framework — Reactive programming для SwiftUI
+- ios-core-animation — Custom animations в UIKit
 - [[ios-accessibility]] — VoiceOver, Dynamic Type support
-- [[ios-app-lifecycle]] — Scene-based lifecycle в SwiftUI
-- [[ios-widgets-development]] — WidgetKit и Live Activities
-- [[ios-design-system]] — Создание переиспользуемых компонентов
-- [[swift-property-wrappers]] — @State, @Binding, custom wrappers
-- [[ios-migration-best-practices]] — Стратегии постепенной миграции
+- ios-app-lifecycle — Scene-based lifecycle в SwiftUI
+- ios-widgets-development — WidgetKit и Live Activities
+- ios-design-system — Создание переиспользуемых компонентов
+- swift-property-wrappers — @State, @Binding, custom wrappers
+- ios-migration-best-practices — Стратегии постепенной миграции
 
 ## Связь с другими темами
 
 **[[ios-architecture-patterns]]** — Выбор между SwiftUI и UIKit напрямую влияет на архитектурные паттерны приложения. SwiftUI естественно тяготеет к MVVM благодаря встроенным property wrappers (@StateObject, @ObservedObject), тогда как UIKit поддерживает более широкий спектр паттернов включая VIPER, VIP и Coordinator. При гибридном подходе архитектура должна учитывать мост между двумя мирами — UIHostingController для SwiftUI внутри UIKit и UIViewRepresentable для UIKit внутри SwiftUI. Понимание архитектурных паттернов критично для принятия правильного решения о стратегии миграции.
 
-**[[ios-performance-optimization]]** — Производительность является одним из ключевых факторов при выборе UI-фреймворка. SwiftUI использует автоматический diffing для минимизации перерисовок, но может испытывать проблемы с большими списками и сложными анимациями. UIKit предоставляет более тонкий контроль над производительностью через prefetching, cell reuse и ручное управление Core Animation. Инструменты профилирования (Instruments, View Debugger) работают с обоими фреймворками, но для SwiftUI требуются специфические подходы к диагностике проблем перерисовки.
+**ios-performance-optimization** — Производительность является одним из ключевых факторов при выборе UI-фреймворка. SwiftUI использует автоматический diffing для минимизации перерисовок, но может испытывать проблемы с большими списками и сложными анимациями. UIKit предоставляет более тонкий контроль над производительностью через prefetching, cell reuse и ручное управление Core Animation. Инструменты профилирования (Instruments, View Debugger) работают с обоими фреймворками, но для SwiftUI требуются специфические подходы к диагностике проблем перерисовки.
 
-**[[ios-migration-strategies]]** — Миграция с UIKit на SwiftUI является одной из наиболее частых задач в iOS-разработке 2025-2026 годов, и выбор правильной стратегии миграции критически важен для успеха проекта. Существуют четыре основных подхода: bottom-up (начиная с leaf-компонентов), top-down (новые экраны целиком на SwiftUI), module-by-module (миграция целых модулей) и гибридный. Каждый подход имеет свои преимущества в зависимости от размера команды, сложности проекта и бизнес-требований к срокам.
+**ios-migration-strategies** — Миграция с UIKit на SwiftUI является одной из наиболее частых задач в iOS-разработке 2025-2026 годов, и выбор правильной стратегии миграции критически важен для успеха проекта. Существуют четыре основных подхода: bottom-up (начиная с leaf-компонентов), top-down (новые экраны целиком на SwiftUI), module-by-module (миграция целых модулей) и гибридный. Каждый подход имеет свои преимущества в зависимости от размера команды, сложности проекта и бизнес-требований к срокам.
 
 ## Источники и дальнейшее чтение
 

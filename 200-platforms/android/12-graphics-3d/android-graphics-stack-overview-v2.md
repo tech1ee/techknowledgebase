@@ -415,7 +415,7 @@ App может check `VkPhysicalDeviceDriverProperties.driverVersion`. Some apps
 - Rendering pipeline → [[rendering-pipeline-overview]]
 - Low-level APIs → [[vulkan-on-android-fundamentals]], [[opengl-es-fundamentals-android]], [[angle-and-gl-compatibility]]
 - System graphics → [[surfaceflinger-and-buffer-queue]], [[vsync-choreographer-deep]]
-- HWUI/Skia → [[hwui-skia-hardware-rendering]] (pending)
+- HWUI/Skia → hwui-skia-hardware-rendering (pending)
 - Engines → [[engine-comparison-matrix]], [[filament-architecture-deep]]
 - Profiling → [[android-gpu-inspector-agi]], [[perfetto-and-systrace-for-graphics]]
 

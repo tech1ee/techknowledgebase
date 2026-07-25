@@ -743,7 +743,7 @@ that it's the employee's meeting, not yours."
 - [[communication/giving-feedback]] — feedback frameworks
 
 ### Связи с другими разделами
-- [[communication/difficult-conversations]] — hard talks
+- difficult-conversations — hard talks
 - [[career-moc]] — career development discussions
 
 ---

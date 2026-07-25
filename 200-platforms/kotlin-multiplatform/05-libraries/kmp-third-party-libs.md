@@ -21,10 +21,7 @@ prerequisites:
   - "[[kmp-source-sets]]"
   - "[[kmp-kotlinx-libraries]]"
 cs-foundations:
-  - "[[library-evaluation-criteria]]"
-  - "[[dependency-management]]"
   - "[[caching-strategies]]"
-  - "[[graphql-vs-rest]]"
 status: published
 reading_time: 31
 difficulty: 4
@@ -45,9 +42,9 @@ next_review:
 | Тема | Зачем нужно | Где изучить | CS-фундамент |
 |------|-------------|-------------|--------------|
 | KMP структура | Source sets | [[kmp-project-structure]] | — |
-| Gradle | Зависимости | Gradle docs | [[dependency-management]] |
-| Ktor | HTTP клиент | [[kmp-ktor-networking]] | [[http-protocol-fundamentals]] |
-| Критерии выбора библиотек | Оценка качества | — | [[library-evaluation-criteria]] |
+| Gradle | Зависимости | Gradle docs | dependency-management |
+| Ktor | HTTP клиент | [[kmp-ktor-networking]] | http-protocol-fundamentals |
+| Критерии выбора библиотек | Оценка качества | — | library-evaluation-criteria |
 
 ---
 
@@ -845,10 +842,10 @@ iosMain.dependencies {
 
 | Концепция | Связь с библиотеками | Где углубить |
 |-----------|---------------------|--------------|
-| [[library-evaluation-criteria]] | Критерии выбора библиотек | "Software Architecture in Practice" |
-| [[dependency-management]] | Transitive dependencies, conflicts | Gradle documentation |
+| library-evaluation-criteria | Критерии выбора библиотек | "Software Architecture in Practice" |
+| dependency-management | Transitive dependencies, conflicts | Gradle documentation |
 | [[caching-strategies]] | Apollo cache, Coil cache | Cache-Aside, Write-Through patterns |
-| [[graphql-vs-rest]] | Apollo vs Ktor выбор | GraphQL specification |
+| graphql-vs-rest | Apollo vs Ktor выбор | GraphQL specification |
 
 ---
 

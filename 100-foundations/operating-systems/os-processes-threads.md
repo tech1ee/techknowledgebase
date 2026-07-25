@@ -20,8 +20,6 @@ related:
   - "[[os-synchronization]]"
   - "[[jvm-concurrency-overview]]"
   - "[[kotlin-coroutines]]"
-prerequisites:
-  - "[[data-structures-fundamentals]]"
 reading_time: 45
 difficulty: 6
 study_status: not_started

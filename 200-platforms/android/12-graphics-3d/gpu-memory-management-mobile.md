@@ -68,7 +68,7 @@ Each level — ~10× slower than previous. Keep data в fastest level as much as
 
 ## Memory types Vulkan
 
-See [[vulkan-synchronization-memory#Memory types]] для detail. Summary:
+See vulkan-synchronization-memory#Memory types для detail. Summary:
 
 - **DEVICE_LOCAL** — allocated в system RAM для GPU access. Fast GPU read/write. Not CPU-accessible.
 - **HOST_VISIBLE** — CPU can map и write. Slower GPU access.

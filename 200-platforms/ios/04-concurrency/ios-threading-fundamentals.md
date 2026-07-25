@@ -19,7 +19,6 @@ tags:
 related:
   - "[[concurrency-fundamentals]]"
   - "[[android-threading]]"
-  - "[[swift-concurrency]]"
   - "[[ios-gcd-deep-dive]]"
 prerequisites:
   - "[[ios-overview]]"
@@ -1344,10 +1343,10 @@ d) Вместо async для скорости
 
 - [[concurrency-fundamentals]] — Теоретические основы параллелизма
 - [[android-threading]] — Сравнение с Android подходом
-- [[swift-concurrency]] — async/await и actors в Swift
-- [[ios-performance-optimization]] — Оптимизация производительности
-- [[core-data-concurrency]] — Многопоточность в Core Data
-- [[combine-framework]] — Реактивное программирование
+- swift-concurrency — async/await и actors в Swift
+- ios-performance-optimization — Оптимизация производительности
+- core-data-concurrency — Многопоточность в Core Data
+- combine-framework — Реактивное программирование
 
 ## Связь с другими темами
 
@@ -1355,7 +1354,7 @@ d) Вместо async для скорости
 
 **[[android-threading]]** — Сравнение подходов к многопоточности в iOS и Android выявляет как сходства, так и фундаментальные различия. Обе платформы имеют единственный UI-поток и используют event loop (RunLoop в iOS, Looper в Android), но механизмы диспетчеризации различаются: iOS полагается на GCD с очередями и QoS, а Android использует Handler/Looper и ExecutorService. Современные API (async/await + @MainActor в iOS, Kotlin Coroutines + Dispatchers в Android) сближают подходы на уровне абстракции, что особенно ценно для кроссплатформенных разработчиков.
 
-**[[swift-concurrency]]** — Swift Concurrency (async/await, actors, structured concurrency) является современной заменой GCD для большинства сценариев многопоточности в iOS. @MainActor заменяет DispatchQueue.main.async с гарантиями на уровне компилятора, actors решают проблему race conditions без ручного создания serial queues, а structured concurrency с TaskGroup предотвращает thread explosion. Понимание основ GCD остается важным для legacy-кода и edge cases, но новые проекты должны предпочитать Swift Concurrency.
+**swift-concurrency** — Swift Concurrency (async/await, actors, structured concurrency) является современной заменой GCD для большинства сценариев многопоточности в iOS. @MainActor заменяет DispatchQueue.main.async с гарантиями на уровне компилятора, actors решают проблему race conditions без ручного создания serial queues, а structured concurrency с TaskGroup предотвращает thread explosion. Понимание основ GCD остается важным для legacy-кода и edge cases, но новые проекты должны предпочитать Swift Concurrency.
 
 **[[ios-gcd-deep-dive]]** — Глубокое изучение Grand Central Dispatch раскрывает продвинутые паттерны: DispatchWorkItem для отменяемых задач, DispatchGroup для координации нескольких асинхронных операций, DispatchSource для мониторинга файловой системы и таймеров, а также target queues для построения иерархий очередей. Эти инструменты необходимы для сложных сценариев, где базовых async/sync вызовов недостаточно, например, при реализации кастомных download managers или real-time data processing pipelines.
 

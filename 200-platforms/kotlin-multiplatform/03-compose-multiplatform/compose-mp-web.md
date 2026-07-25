@@ -22,10 +22,6 @@ prerequisites:
   - "[[compose-mp-overview]]"
   - "[[kmp-web-wasm]]"
 cs-foundations:
-  - "[[webassembly-internals]]"
-  - "[[browser-rendering-engine]]"
-  - "[[canvas-api-graphics]]"
-  - "[[web-accessibility-fundamentals]]"
 status: published
 reading_time: 46
 difficulty: 6
@@ -49,9 +45,9 @@ next_review:
 | KMP Web/Wasm | Kotlin/Wasm target | [[kmp-web-wasm]] |
 | HTML/CSS/JavaScript | Web основы | [MDN Web Docs](https://developer.mozilla.org/) |
 | WebAssembly Basics | Wasm концепции | [WebAssembly.org](https://webassembly.org/) |
-| **CS: WebAssembly** | Wasm bytecode, GC | [[webassembly-internals]] |
-| **CS: Browser Rendering** | Layout, paint, composite | [[browser-rendering-engine]] |
-| **CS: Canvas API** | 2D graphics в браузере | [[canvas-api-graphics]] |
+| **CS: WebAssembly** | Wasm bytecode, GC | webassembly-internals |
+| **CS: Browser Rendering** | Layout, paint, composite | browser-rendering-engine |
+| **CS: Canvas API** | 2D graphics в браузере | canvas-api-graphics |
 
 ---
 
@@ -1107,12 +1103,12 @@ Compatibility mode позволяет fallback на JS для старых бр�
 
 | Концепция | Зачем изучать | Где применяется |
 |-----------|--------------|-----------------|
-| [[webassembly-internals]] | Wasm bytecode, WasmGC | Runtime execution |
-| [[browser-rendering-engine]] | Layout, paint, composite | Performance understanding |
-| [[canvas-api-graphics]] | 2D graphics в браузере | Skia → Canvas bridge |
-| [[web-accessibility-fundamentals]] | ARIA, screen readers | Accessibility implementation |
-| [[javascript-engine-internals]] | V8, JIT compilation | JS vs Wasm comparison |
-| [[browser-caching-mechanisms]] | HTTP cache, ServiceWorker | Load time optimization |
+| webassembly-internals | Wasm bytecode, WasmGC | Runtime execution |
+| browser-rendering-engine | Layout, paint, composite | Performance understanding |
+| canvas-api-graphics | 2D graphics в браузере | Skia → Canvas bridge |
+| web-accessibility-fundamentals | ARIA, screen readers | Accessibility implementation |
+| javascript-engine-internals | V8, JIT compilation | JS vs Wasm comparison |
+| browser-caching-mechanisms | HTTP cache, ServiceWorker | Load time optimization |
 
 ---
 

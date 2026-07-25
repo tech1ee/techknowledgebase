@@ -728,7 +728,7 @@ architecture."
 
 ### Эта тема открывает
 - [[active-listening]] — техника преодоления perceptual barriers
-- [[cross-cultural-communication]] — глубже в cultural barriers
+- cross-cultural-communication — глубже в cultural barriers
 
 ### Связанные навыки
 - [[email-communication]] — преодоление text-based barriers

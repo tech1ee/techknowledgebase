@@ -110,7 +110,7 @@ next_review:
 | Permissions | Защита broadcast sender и receiver | [[android-permissions-security]] |
 | Background work | Альтернативы broadcast для фоновых задач | [[android-background-work]] |
 | Handler/Looper | onReceive() выполняется на main thread через Handler | [[android-handler-looper]] |
-| Binder IPC | Broadcast между процессами через Binder | [[android-art-zygote]] |
+| Binder IPC | Broadcast между процессами через Binder | android-art-zygote |
 | Processes и LMK | Broadcast и process priority | [[android-process-memory]] |
 
 ---
@@ -2351,7 +2351,7 @@ class LocaleReceiver : BroadcastReceiver() {
 - **[[android-handler-looper]]** — onReceive() выполняется на main thread через Handler; BroadcastQueue использует Handler для scheduling
 
 ### Механизмы доставки
-- **[[android-art-zygote]]** — Binder IPC используется для cross-process broadcast delivery
+- **android-art-zygote** — Binder IPC используется для cross-process broadcast delivery
 - **[[android-process-memory]]** — Broadcast priority и process lifecycle; LMK может убить процесс после onReceive()
 
 ### Альтернативы и миграция

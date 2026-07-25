@@ -34,7 +34,7 @@ related:
 | Знаешь Compose, хочешь добавить 3D-вьюер | [[androidexternalsurface-vs-embedded]] → [[filament-inside-compose]] | Практический путь: Compose-хост + Filament-рендер в Surface |
 | Пришёл из OpenGL desktop / gamedev | [[vulkan-on-android-fundamentals]] → [[tile-based-rendering-mobile]] → [[thermal-throttling-and-adpf]] | Мобильный GPU устроен иначе (TBR/TBDR), energy budget важнее FPS-пиков |
 | Пришёл из iOS / Metal | [[opengl-vs-vulkan-decision]] → cross-ссылка в [[cross-graphics-rendering]] → [[vulkan-pipeline-command-buffers]] | Vulkan детальнее Metal, но парадигма та же (explicit, thread-friendly) |
-| Пришёл из Unity / Unreal | [[unity-unreal-for-android-context]] → [[engine-comparison-matrix]] | Когда родной стек побеждает движок общего назначения |
+| Пришёл из Unity / Unreal | unity-unreal-for-android-context → [[engine-comparison-matrix]] | Когда родной стек побеждает движок общего назначения |
 | Делал Three.js / WebGL | [[vulkan-on-android-fundamentals]] → [[shader-programming-fundamentals]] → [[filament-architecture-deep]] | Android даёт прямой доступ к GPU без браузерной прослойки |
 
 ---
@@ -100,7 +100,7 @@ related:
 - [[rasterization-vs-raytracing]] — две парадигмы, будущее RT на мобилках (Adreno 720, Xclipse 960 RDNA4)
 - [[z-buffer-and-depth-testing]] — depth, early-Z, z-fighting, reverse-Z, precision
 - [[blending-and-compositing]] — alpha blending, premultiplied vs straight, Porter-Duff, связь с [[android-canvas-drawing]]
-- [[color-spaces-hdr-mobile]] — sRGB vs linear, gamma, HDR pipeline на Android 13+ _(волна 7)_
+- color-spaces-hdr-mobile — sRGB vs linear, gamma, HDR pipeline на Android 13+ _(волна 7)_
 
 ---
 
@@ -110,7 +110,7 @@ related:
 
 - [[surfaceflinger-and-buffer-queue]] — SurfaceFlinger, BufferQueue, Gralloc, HWComposer, triple buffering
 - [[vsync-choreographer-deep]] — VSYNC как сигнал, Choreographer callbacks, интеграция с Vulkan/OpenGL
-- [[hwui-skia-hardware-rendering]] — HWUI, RenderThread, DisplayList, связь со Skia _(волна 6)_
+- hwui-skia-hardware-rendering — HWUI, RenderThread, DisplayList, связь со Skia _(волна 6)_
 - [[android-graphics-stack-overview-v2]] — вертикальный срез от App до GPU (App → Framework → HWUI → Skia/ANGLE → driver → GPU)
 
 ---
@@ -136,7 +136,7 @@ related:
 - [[glsl-language-deep]] — синтаксис, типы (vec, mat, sampler), swizzle, builtins, uniform/varying
 - [[spir-v-and-compilation]] — SPIR-V как IR, glslc/shaderc, AOT vs runtime, pipeline cache
 - [[vertex-and-fragment-shaders-by-example]] — два этапа пайплайна, пошаговые примеры (transforms → lighting → texturing)
-- [[compute-shaders-on-mobile]] — compute workloads, work groups, shared memory _(волна 7)_
+- compute-shaders-on-mobile — compute workloads, work groups, shared memory _(волна 7)_
 - [[agsl-runtime-shader-compose]] — AGSL (Android 13+), RuntimeShader, интеграция с Compose
 - [[shader-compilation-jitter-mitigation]] — главная production-проблема: пре-компиляция, Swappy, pipeline cache
 
@@ -149,9 +149,9 @@ related:
 - [[lighting-models-lambert-phong-blinn]] — diffuse + ambient + specular, формулы и вывод
 - [[pbr-physically-based-rendering]] — energy conservation, BRDF, metallic-roughness, Fresnel, microfacet theory
 - [[mobile-lighting-tradeoffs]] — baked vs dynamic, probe-based; что реально тянет Adreno 650 / Mali G710
-- [[image-based-lighting-ibl]] — cubemaps, irradiance maps, split-sum approximation (Karis 2013, UE4) _(волна 6)_
-- [[shadow-mapping-on-mobile]] — shadow maps, PCF, CSM; почему baked часто выигрывает _(волна 6)_
-- [[normal-bump-parallax-mapping]] — normal maps, tangent space, TBN matrix _(волна 6)_
+- image-based-lighting-ibl — cubemaps, irradiance maps, split-sum approximation (Karis 2013, UE4) _(волна 6)_
+- shadow-mapping-on-mobile — shadow maps, PCF, CSM; почему baked часто выигрывает _(волна 6)_
+- normal-bump-parallax-mapping — normal maps, tangent space, TBN matrix _(волна 6)_
 
 ---
 
@@ -163,7 +163,7 @@ related:
 - [[texture-compression-ktx2-basis]] — KTX2, Basis Universal, transcoding в ASTC/ETC2/BC7
 - [[mesh-compression-draco]] — quantization, connectivity encoding, decode cost vs storage
 - [[asset-loading-streaming]] — async loading, asset pipelines, Play Asset Delivery
-- [[usdz-vs-gltf-cross-platform]] — почему Apple взял USDZ, почему Android остался на glTF _(волна 7)_
+- usdz-vs-gltf-cross-platform — почему Apple взял USDZ, почему Android остался на glTF _(волна 7)_
 
 ---
 
@@ -176,10 +176,10 @@ related:
 - [[filament-materials-and-pbr]] — Filament material language, Disney BRDF, environment lighting
 - [[sceneview-arcore-composable-3d]] — SceneView как преемник Sceneform, ArSceneView, Kotlin-first
 - [[godot-4-on-android-renderer]] — Godot 4.4 Mobile renderer, Vulkan Mobile, export pipeline
-- [[unity-unreal-for-android-context]] — когда имеет смысл Unity/Unreal, trade-offs _(волна 6)_
-- [[libgdx-and-kotlin-3d]] — LibGDX как Java/Kotlin-фреймворк _(волна 6)_
-- [[korge-status-2026]] — KorGE 100 % Kotlin, статус проекта после 2024 _(волна 6)_
-- [[jetpack-xr-scenecore-2026]] — Jetpack XR SDK, SceneCore, Compose for XR _(волна 7)_
+- unity-unreal-for-android-context — когда имеет смысл Unity/Unreal, trade-offs _(волна 6)_
+- libgdx-and-kotlin-3d — LibGDX как Java/Kotlin-фреймворк _(волна 6)_
+- korge-status-2026 — KorGE 100 % Kotlin, статус проекта после 2024 _(волна 6)_
+- jetpack-xr-scenecore-2026 — Jetpack XR SDK, SceneCore, Compose for XR _(волна 7)_
 
 ---
 
@@ -213,8 +213,8 @@ related:
 
 - [[android-gpu-inspector-agi]] — AGI: frame profile, system profile, shader analysis
 - [[perfetto-and-systrace-for-graphics]] — Perfetto UI, связь с Choreographer/SurfaceFlinger
-- [[renderdoc-for-android-vulkan]] — когда RenderDoc уместнее AGI _(волна 6)_
-- [[gpu-specific-debugging-adreno-mali-powervr-xclipse]] — особенности каждого вендора _(волна 6)_
+- renderdoc-for-android-vulkan — когда RenderDoc уместнее AGI _(волна 6)_
+- gpu-specific-debugging-adreno-mali-powervr-xclipse — особенности каждого вендора _(волна 6)_
 
 ---
 
@@ -239,7 +239,7 @@ ARCore — слой, на котором построены IKEA Place, Houzz и
 - [[arcore-geospatial-api-vps]] — Geospatial API + VPS (Street View), точность 1–3 м
 - [[ar-lighting-estimation]] — ambient intensity, environmental HDR, spherical harmonics
 - [[ar-occlusion-rendering]] — как depth → shader скрывает furniture за реальными объектами
-- [[ar-cloud-anchors-persistence]] — cloud anchors, TTL до 365 дней, мульти-пользователи _(волна 6)_
+- ar-cloud-anchors-persistence — cloud anchors, TTL до 365 дней, мульти-пользователи _(волна 6)_
 
 ---
 
@@ -248,8 +248,8 @@ ARCore — слой, на котором построены IKEA Place, Houzz и
 Рядом с графикой — физика столкновений и твёрдых тел. Минимум, без которого интерактивная сцена невозможна.
 
 - [[physics-engines-mobile-jolt-bullet]] — Jolt (2022+) vs Bullet (1999+) vs ReactPhysics3D
-- [[collision-detection-fundamentals]] — broad/narrow phase, BVH, SAP, GJK/EPA _(волна 6)_
-- [[rigid-body-dynamics-intro]] — masses, forces, impulses, constraint solver _(волна 6)_
+- collision-detection-fundamentals — broad/narrow phase, BVH, SAP, GJK/EPA _(волна 6)_
+- rigid-body-dynamics-intro — masses, forces, impulses, constraint solver _(волна 6)_
 
 ---
 
@@ -261,8 +261,8 @@ Teardown реальных приложений-бенчмарков — само
 - [[case-ikea-place-ar]] — ARCore Depth API + Lighting + occlusion, 11× conversion uplift
 - [[case-sweet-home-3d-android]] — Java + OpenGL ES, open-source, offline-first
 - [[case-magicplan-ndk-ar]] — Android NDK для perf-critical, 2D→3D real-time
-- [[case-blueprint3d-opensource]] — open-source teardown (github.com/furnishup/blueprint3d) _(волна 6)_
-- [[case-live-home-3d-quality-presets]] — настраиваемые quality-пресеты как паттерн _(волна 6)_
+- case-blueprint3d-opensource — open-source teardown (github.com/furnishup/blueprint3d) _(волна 6)_
+- case-live-home-3d-quality-presets — настраиваемые quality-пресеты как паттерн _(волна 6)_
 
 ---
 

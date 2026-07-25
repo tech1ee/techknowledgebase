@@ -421,7 +421,7 @@ EM SHOULD NOT DO:
 |-------|-----------------|---------------|
 | **Активное слушание** | Понимать что реально беспокоит | Practice в 1-on-1, [[active-listening]] |
 | **Feedback delivery** | Помогать людям расти | [[giving-feedback]], practice |
-| **Difficult conversations** | PIP, conflicts, layoffs | [[difficult-conversations]], training |
+| **Difficult conversations** | PIP, conflicts, layoffs | difficult-conversations, training |
 | **Empathy** | Build trust | Conscious practice, ask questions |
 | **Coaching** | Develop others | Learn coaching frameworks |
 
@@ -693,7 +693,7 @@ SCRIPT:
 
 ### Связи с другими разделами
 - [[communication/giving-feedback]] — для 1-on-1 и performance
-- [[communication/difficult-conversations]] — для PIP, conflicts
+- difficult-conversations — для PIP, conflicts
 
 ---
 

@@ -197,7 +197,7 @@ S = | 0   sy  0   0 |
     | 0   0   0   1 |
 ```
 
-Если `sx = sy = sz`, масштаб uniform. Uniform scale не искажает углы — нормали остаются корректными. Non-uniform scale искажает углы, и нормали нужно пересчитывать через transpose inverse (подробнее — в [[normal-bump-parallax-mapping]]).
+Если `sx = sy = sz`, масштаб uniform. Uniform scale не искажает углы — нормали остаются корректными. Non-uniform scale искажает углы, и нормали нужно пересчитывать через transpose inverse (подробнее — в normal-bump-parallax-mapping).
 
 **Rotation** вокруг оси X на угол θ:
 

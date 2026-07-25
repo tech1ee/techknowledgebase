@@ -100,9 +100,9 @@ Property wrappers в Swift (SE-0258, 2019) формализуют паттерн
 
 ### Связь с CS-фундаментом
 
-- [[functional-reactive-programming]] — FRP как теоретическая основа декларативного UI
+- functional-reactive-programming — FRP как теоретическая основа декларативного UI
 - [[ios-state-management]] — практическое применение property wrappers
-- [[android-jetpack-compose]] — аналогичная парадигма в Android (Compose)
+- android-jetpack-compose — аналогичная парадигма в Android (Compose)
 
 ---
 
@@ -1767,19 +1767,19 @@ View2 не трогается: он `a` в своём body не читал.
 
 ## Связанные темы
 
-- [[ios-uikit]] — императивный фреймворк iOS (predecessor SwiftUI)
+- ios-uikit — императивный фреймворк iOS (predecessor SwiftUI)
 - [[ios-combine]] — реактивное программирование для работы с async данными
-- [[swift-concurrency]] — async/await, actors, structured concurrency
+- swift-concurrency — async/await, actors, structured concurrency
 - [[ios-core-data]] — фреймворк для персистентности данных
 - [[ios-navigation]] — паттерны навигации (Coordinator, MVVM-C)
-- [[ios-animations]] — Core Animation, UIViewPropertyAnimator
+- ios-animations — Core Animation, UIViewPropertyAnimator
 - [[ios-testing]] — XCTest, UI Testing, TDD для SwiftUI
 - [[android-compose]] — декларативный UI для Android (аналог SwiftUI)
-- [[react-native]] — кроссплатформенный декларативный фреймворк
-- [[flutter]] — декларативный UI от Google (Dart)
-- [[design-patterns-mvvm]] — архитектурный паттерн для SwiftUI
+- react-native — кроссплатформенный декларативный фреймворк
+- flutter — декларативный UI от Google (Dart)
+- design-patterns-mvvm — архитектурный паттерн для SwiftUI
 - [[ios-accessibility]] — VoiceOver, Dynamic Type, инклюзивный дизайн
-- [[apple-hig]] — Human Interface Guidelines
+- apple-hig — Human Interface Guidelines
 
 ## Связь с другими темами
 
@@ -1834,8 +1834,8 @@ SwiftUI революционизировал разработку под iOS, с
 
 **Следующие шаги:**
 - Изучи [[ios-combine]] для реактивного программирования
-- Освой [[swift-concurrency]] для async/await
-- Практикуй MVVM архитектуру с [[design-patterns-mvvm]]
+- Освой swift-concurrency для async/await
+- Практикуй MVVM архитектуру с design-patterns-mvvm
 - Сравни с [[android-compose]] для понимания кроссплатформенных концепций
 
 ---

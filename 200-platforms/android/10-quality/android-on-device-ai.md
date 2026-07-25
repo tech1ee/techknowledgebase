@@ -74,7 +74,7 @@ next_review:
 
 > NPU — выделенный процессор для матричных операций (matrix multiply-accumulate, MAC). В отличие от GPU (оптимизирован для графики с параллельными shaders), NPU оптимизирован для **tensor operations** — основы inference нейронных сетей. Современные мобильные SoC (Tensor G5, Snapdragon 8 Elite, Exynos 2500) содержат NPU с производительностью 40-75 TOPS (Tera Operations Per Second).
 
-> **Связь**: ML модели → [[mobile-ai-ml-guide]], Quantization → [[ai-ml-fundamentals]], Hardware → [[android-kernel-extensions]]
+> **Связь**: ML модели → [[mobile-ai-ml-guide]], Quantization → ai-ml-fundamentals, Hardware → [[android-kernel-extensions]]
 
 ---
 

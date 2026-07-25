@@ -1225,7 +1225,7 @@ Stack растёт:                     Stack НЕ растёт:
 
 ← Предыдущая: [[searching-algorithms|Searching Algorithms]]
 → Следующая: [[dynamic-programming|Dynamic Programming]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 ---
 

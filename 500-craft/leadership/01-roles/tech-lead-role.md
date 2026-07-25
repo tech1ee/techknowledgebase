@@ -628,7 +628,7 @@ SOFT SKILLS:
 
 ### Следующие шаги
 - [[ic-vs-management]] — выбор дальнейшего пути
-- [[staff-roles]] — если выбираешь IC track
+- staff-roles — если выбираешь IC track
 - [[em-fundamentals]] — если выбираешь management
 
 ### Связи с другими разделами

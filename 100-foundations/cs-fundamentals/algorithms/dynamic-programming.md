@@ -1770,7 +1770,7 @@ fun fib(n: Int): Int {
 | 7 | [ACM - Student Misconceptions in DP](https://dl.acm.org/doi/abs/10.1145/3159450.3159528) | Research | Почему студенты ошибаются |
 
 *Исследование проведено: 2025-12-29*
-*Отчёты: [[docs/research/2025-12-29-dynamic-programming.md]], [[docs/research/2025-12-29-dynamic-programming-teaching.md]]*
+*Отчёты: 2025-12-29-dynamic-programming, 2025-12-29-dynamic-programming-teaching*
 
 **Дополнительные источники (2024-2025):**
 - [Medium - Beginner's Guide to DP](https://medium.com/@jason_qiu/the-beginners-guide-to-dynamic-programming-38fa1053f152) — интуиция и визуализация
@@ -1785,7 +1785,7 @@ fun fib(n: Int): Int {
 
 ← Предыдущая: [[recursion-fundamentals|Recursion Fundamentals]]
 → Следующая: [[backtracking|Backtracking]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 
 ---

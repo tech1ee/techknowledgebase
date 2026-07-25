@@ -645,8 +645,8 @@ Team capacity: 6 features quality.
 - [[communication-styles]] — DISC для stakeholders
 
 ### Эта тема открывает
-- [[career-growth]] — influence = career progression
-- [[leadership]] — leading without authority
+- career-growth — influence = career progression
+- leadership — leading without authority
 
 ### Связанные навыки
 - [[technical-presentations]] — presenting to stakeholders

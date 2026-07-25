@@ -16,8 +16,6 @@ related:
   - "[[filament-architecture-deep]]"
   - "[[sceneview-arcore-composable-3d]]"
   - "[[godot-4-on-android-renderer]]"
-  - "[[unity-unreal-for-android-context]]"
-  - "[[libgdx-and-kotlin-3d]]"
   - "[[case-planner-5d]]"
   - "[[case-ikea-place-ar]]"
 prerequisites:
@@ -572,8 +570,8 @@ Three.js (Ricardo Cabello, 2010) — 3D для web. Через Android WebView �
 [[filament-architecture-deep]] — deep-dive в Filament, следующий уровень детализации.
 [[sceneview-arcore-composable-3d]] — deep-dive в SceneView.
 [[godot-4-on-android-renderer]] — deep-dive в Godot.
-[[unity-unreal-for-android-context]] — деталь по Unity/Unreal когда стоит выбрать.
-[[libgdx-and-kotlin-3d]] — когда LibGDX ещё имеет смысл.
+unity-unreal-for-android-context — деталь по Unity/Unreal когда стоит выбрать.
+libgdx-and-kotlin-3d — когда LibGDX ещё имеет смысл.
 [[vulkan-on-android-fundamentals]] — что означает "Vulkan renderer".
 [[case-planner-5d]] — пример custom NDK в production.
 [[case-ikea-place-ar]] — пример SceneView-подобной архитектуры.
@@ -683,7 +681,7 @@ Cross-platform web + mobile. 3D configurator работает одинаково
 | Выбрали Filament? | [[filament-architecture-deep]] | Deep-dive в Google Filament |
 | Выбрали SceneView? | [[sceneview-arcore-composable-3d]] | Deep-dive в SceneView + ARCore |
 | Выбрали Godot? | [[godot-4-on-android-renderer]] | Deep-dive в Godot 4.4 Mobile |
-| Рассматриваете Unity/Unreal? | [[unity-unreal-for-android-context]] | Когда коммерческий engine оправдан |
+| Рассматриваете Unity/Unreal? | unity-unreal-for-android-context | Когда коммерческий engine оправдан |
 | Хотите свой движок? | [[vulkan-on-android-fundamentals]] + [[case-planner-5d]] | Реальная цена custom engine |
 | Общий контекст | [[android-graphics-3d-moc]] | Карта раздела с другими модулями |
 

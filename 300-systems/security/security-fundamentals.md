@@ -1442,8 +1442,8 @@ MFA снижает риск компрометации на 99.9% (Microsoft).
 
 ### Для DevOps/DevSecOps
 
-→ [[devsecops]] — SAST, DAST, security в CI/CD
-→ [[container-kubernetes-security]] — Безопасность контейнеров
+→ devsecops — SAST, DAST, security в CI/CD
+→ container-kubernetes-security — Безопасность контейнеров
 → [[security-secrets-management]] — Управление секретами
 
 ### Если произошёл инцидент

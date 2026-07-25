@@ -1845,7 +1845,7 @@ Merge sort           satisfaction           subproblems
 
 ← Предыдущая: [[dynamic-programming|Dynamic Programming]]
 → Следующая: [[greedy-algorithms|Greedy Algorithms]]
-↑ Вверх: [[_moc-algorithms|Algorithms MOC]]
+↑ Вверх: Algorithms MOC
 
 
 ---

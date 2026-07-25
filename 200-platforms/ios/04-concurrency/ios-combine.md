@@ -18,8 +18,6 @@ tags:
   - level/advanced
 related:
   - "[[kotlin-flow]]"
-  - "[[swift-concurrency]]"
-  - "[[async-await]]"
 prerequisites:
   - "[[ios-threading-fundamentals]]"
   - "[[ios-state-management]]"

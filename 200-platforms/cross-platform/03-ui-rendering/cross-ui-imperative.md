@@ -1987,8 +1987,8 @@ Chains в ConstraintLayout позволяют группировать views и 
 - [[ios-uikit-fundamentals]] — Основы UIKit: views, controllers, lifecycle
 - [[android-ui-views]] — Android View system: layouts, custom views, touch handling
 - [[cross-ui-declarative]] — Сравнение SwiftUI и Jetpack Compose
-- [[mobile-architecture-patterns]] — MVP, MVVM, MVI для мобильных приложений
-- [[mobile-performance-optimization]] — Оптимизация производительности UI
+- mobile-architecture-patterns — MVP, MVVM, MVI для мобильных приложений
+- mobile-performance-optimization — Оптимизация производительности UI
 
 ---
 

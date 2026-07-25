@@ -17,11 +17,6 @@ prerequisites:
   - "[[kmp-project-structure]]"
   - "[[kotlin-coroutines]]"
 cs-foundations:
-  - "[[unit-testing-theory]]"
-  - "[[assertion-patterns]]"
-  - "[[test-isolation-principles]]"
-  - "[[virtual-time-testing]]"
-  - "[[reactive-testing-patterns]]"
 related:
   - "[[kmp-overview]]"
   - "[[kmp-testing-strategies]]"
@@ -48,9 +43,9 @@ next_review:
 | Kotlin Coroutines | suspend functions, Flow | [[kotlin-coroutines]] |
 | KMP структура | Source sets | [[kmp-project-structure]] |
 | Testing basics | Arrange-Act-Assert | Testing guide |
-| Unit Testing Theory | Изоляция и быстрая обратная связь | [[unit-testing-theory]] |
-| Virtual Time | Тестирование асинхронного кода | [[virtual-time-testing]] |
-| Reactive Testing | Тестирование потоков данных | [[reactive-testing-patterns]] |
+| Unit Testing Theory | Изоляция и быстрая обратная связь | unit-testing-theory |
+| Virtual Time | Тестирование асинхронного кода | virtual-time-testing |
+| Reactive Testing | Тестирование потоков данных | reactive-testing-patterns |
 
 ---
 

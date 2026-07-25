@@ -58,7 +58,7 @@ Networking в iOS опирается на фундаментальные кон�
 
 ### Связь с CS-фундаментом
 
-- [[networking-fundamentals]] — модель OSI, TCP/IP, HTTP протоколы
+- networking-fundamentals — модель OSI, TCP/IP, HTTP протоколы
 - [[ios-async-await]] — async/await для линейного сетевого кода
 - [[security-fundamentals]] — TLS, certificate pinning, ATS
 - [[ios-repository-pattern]] — абстракция сетевого слоя через Repository

@@ -25,7 +25,6 @@ tags:
   - interview
 related:
   - "[[two-pointers-pattern]]"
-  - "[[prefix-sum-pattern]]"
   - "[[monotonic-stack-pattern]]"
 reading_time: 80
 difficulty: 5
@@ -1693,7 +1692,7 @@ if (window.get(c).equals(need.get(c))) {
 ## Куда дальше
 
 → **Предыдущий паттерн:** [[two-pointers-pattern]] — базовый паттерн для освоения
-→ **Связанный паттерн:** [[prefix-sum-pattern]] — альтернатива для range queries
+→ **Связанный паттерн:** prefix-sum-pattern — альтернатива для range queries
 → **Advanced:** [[monotonic-stack-pattern]] — для next greater/smaller
 → **Вернуться к:** [[patterns-overview|Обзор паттернов]]
 

@@ -1928,7 +1928,7 @@ fun isValid(node: TreeNode?, min: Int?, max: Int?): Boolean {
 | 4 | [Wikipedia - Tree Traversal](https://en.wikipedia.org/wiki/Tree_traversal) | Reference | Traversal definitions |
 | 5 | [NeetCode Blind 75](https://neetcode.io/practice?tab=blind75) | Problems | Задачи |
 | 6 | [LeetCode - Trees](https://leetcode.com/problem-list/binary-tree/) | Problems | Practice |
-| 7 | Research: [[2025-12-29-binary-trees-bst]] | Research | Deep research |
+| 7 | Research: 2025-12-29-binary-trees-bst | Research | Deep research |
 
 ### Книги
 

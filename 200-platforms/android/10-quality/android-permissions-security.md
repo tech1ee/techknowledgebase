@@ -76,7 +76,7 @@ Android использует модель разрешений для защит
 >
 > SELinux (NSA, 2000) добавляет MAC поверх DAC: даже если процесс получит root-привилегии через уязвимость, SELinux-политика ограничит его действия.
 
-> **Связь**: Access Control → [[security-concepts]], Sandboxing → [[android-kernel-extensions]], Process Isolation → [[os-processes-threads]]
+> **Связь**: Access Control → security-concepts, Sandboxing → [[android-kernel-extensions]], Process Isolation → [[os-processes-threads]]
 
 ---
 

@@ -1584,8 +1584,8 @@ class BadTrie {
 
 - [[trees-binary]] — Trie — это дерево
 - [[hash-tables]] — HashMap для детей
-- [[strings]] — работа со строками
-- [[recursion]] — DFS обход
+- strings — работа со строками
+- recursion — DFS обход
 
 ### Что изучать после Trie
 
@@ -1626,7 +1626,7 @@ class BadTrie {
 
 ← Предыдущая: [[heaps-priority-queues|Heaps & Priority Queues]]
 → Следующая: [[sorting-algorithms|Sorting Algorithms]]
-↑ Вверх: [[_moc-data-structures|Data Structures MOC]]
+↑ Вверх: Data Structures MOC
 
 
 ---

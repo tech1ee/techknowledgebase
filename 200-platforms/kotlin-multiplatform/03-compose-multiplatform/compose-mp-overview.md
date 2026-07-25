@@ -19,10 +19,6 @@ related:
   - "[[compose-mp-desktop]]"
   - "[[compose-mp-web]]"
 cs-foundations:
-  - "[[rendering-pipelines]]"
-  - "[[declarative-ui-paradigm]]"
-  - "[[graphics-apis-fundamentals]]"
-  - "[[composition-recomposition]]"
 status: published
 reading_time: 20
 difficulty: 4
@@ -45,10 +41,10 @@ next_review:
 | Jetpack Compose | Базовый API | [Android Compose](https://developer.android.com/compose) |
 | Kotlin Basics | Язык | [[kotlin-overview]] |
 | KMP Project Structure | Структура проекта | [[kmp-project-structure]] |
-| State Management | remember, mutableStateOf | [[compose-state]] |
-| **CS: Rendering Pipelines** | Понять как Skia рисует UI | [[rendering-pipelines]] |
-| **CS: Declarative UI** | Парадигма описания UI | [[declarative-ui-paradigm]] |
-| **CS: Graphics APIs** | Metal, OpenGL, Vulkan | [[graphics-apis-fundamentals]] |
+| State Management | remember, mutableStateOf | compose-state |
+| **CS: Rendering Pipelines** | Понять как Skia рисует UI | rendering-pipelines |
+| **CS: Declarative UI** | Парадигма описания UI | declarative-ui-paradigm |
+| **CS: Graphics APIs** | Metal, OpenGL, Vulkan | graphics-apis-fundamentals |
 
 ---
 
@@ -1105,12 +1101,12 @@ implementation("org.jetbrains.androidx.navigation:navigation-compose:2.9.1")
 
 | Концепция | Зачем изучать | Где применяется в CMP |
 |-----------|--------------|----------------------|
-| [[rendering-pipelines]] | Понять как Skia рисует UI | Весь rendering stack |
-| [[declarative-ui-paradigm]] | Понять @Composable подход | Compose UI model |
-| [[graphics-apis-fundamentals]] | Metal, OpenGL, Vulkan basics | Platform-specific rendering |
-| [[composition-recomposition]] | Как Compose обновляет UI | State management, performance |
-| [[immediate-vs-retained-mode]] | Два подхода к rendering | Понимание Compose internals |
-| [[hardware-acceleration]] | GPU rendering | Почему Skia быстрая |
+| rendering-pipelines | Понять как Skia рисует UI | Весь rendering stack |
+| declarative-ui-paradigm | Понять @Composable подход | Compose UI model |
+| graphics-apis-fundamentals | Metal, OpenGL, Vulkan basics | Platform-specific rendering |
+| composition-recomposition | Как Compose обновляет UI | State management, performance |
+| immediate-vs-retained-mode | Два подхода к rendering | Понимание Compose internals |
+| hardware-acceleration | GPU rendering | Почему Skia быстрая |
 
 ---
 
@@ -1204,5 +1200,5 @@ Compose MP имеет полную поддержку accessibility. Compose sem
 | CMP на Web | [[compose-mp-web]] | Kotlin/Wasm, Canvas API, ограничения и перспективы |
 | KMP фундамент | [[kmp-overview]] | Архитектура shared бизнес-логики под CMP |
 | Навигация | [[kmp-navigation]] | Глубокое сравнение AndroidX Navigation, Decompose, Voyager |
-| CS: rendering pipelines | [[rendering-pipelines]] | Понять, как Skia транслирует draw commands в пиксели на экране |
+| CS: rendering pipelines | rendering-pipelines | Понять, как Skia транслирует draw commands в пиксели на экране |
 | Android Compose internals | [[android-compose-internals]] | Как работает recomposition, slot table, Composer — применимо к CMP |

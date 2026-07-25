@@ -60,7 +60,7 @@ next_review:
 |------|-------------|-------------|
 | **Основы баз данных** | Понимание SQL, транзакций | [[databases-fundamentals-complete]] |
 | **SQLite** | Все мобильные БД построены на SQLite | [[sql-databases-complete]] |
-| **Android или iOS разработка** | Понимание хотя бы одной платформы | [[android-basics]] / iOS docs |
+| **Android или iOS разработка** | Понимание хотя бы одной платформы | android-basics / iOS docs |
 | **Kotlin/Swift basics** | Синтаксис языков мобильной разработки | [[kotlin-overview]] / Swift docs |
 
 ### Для кого этот материал

@@ -6,7 +6,6 @@ type: deep-dive
 area: android
 confidence: high
 cs-foundations: [2d-graphics, coordinate-transformation, rasterization, paint-model]
-research: "[[2025-12-25-android-canvas-drawing]]"
 tags:
   - topic/android
   - topic/graphics

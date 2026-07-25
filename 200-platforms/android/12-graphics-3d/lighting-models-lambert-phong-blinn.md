@@ -66,7 +66,7 @@ Id = Kd · (N · L)
 - `Kd` — diffuse reflectivity (albedo).
 - `N` — unit normal.
 - `L` — unit light direction.
-- `N·L` — dot product (см. [[vectors-in-3d-graphics#Dot product]]).
+- `N·L` — dot product (см. vectors-in-3d-graphics#Dot product).
 
 Для negative `N·L` (свет за поверхностью) clamp к 0:
 
@@ -157,7 +157,7 @@ vec3 computeLighting(vec3 albedo, vec3 N, vec3 L, vec3 V,
 }
 ```
 
-Ambient — simple constant (fallback когда нет direct light). Modern engines заменяют на **Image-Based Lighting** (IBL) — см. [[image-based-lighting-ibl]].
+Ambient — simple constant (fallback когда нет direct light). Modern engines заменяют на **Image-Based Lighting** (IBL) — см. image-based-lighting-ibl.
 
 ---
 

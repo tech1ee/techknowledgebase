@@ -27,7 +27,6 @@ related:
   - "[[jvm-basics-history]]"
   - "[[kotlin-basics]]"
   - "[[kotlin-coroutines]]"
-  - "[[kotlin-multiplatform]]"
   - "[[java-modern-features]]"
 sources:
   - "https://www.baeldung.com/jvm-languages"
@@ -400,7 +399,7 @@ GlobalScope.launch {
 | **Multiplatform** | Один код для iOS, Android, Desktop, Web |
 | **Миграция с Java** | 100% интероперабельность, постепенный переход |
 
-**Подробнее:** [[kotlin-basics]], [[kotlin-coroutines]], [[kotlin-multiplatform]]
+**Подробнее:** [[kotlin-basics]], [[kotlin-coroutines]], kotlin-multiplatform
 
 ---
 
@@ -886,7 +885,7 @@ Clojure  █  1%
 
 **[[kotlin-coroutines]]** — coroutines в Kotlin — один из самых ярких примеров того, как JVM-язык может добавить модель конкурентности поверх существующей платформы. Сравнение с Scala Futures, Clojure core.async и Java Virtual Threads показывает разные философии решения одной проблемы — асинхронного программирования на JVM. Изучение coroutines после обзора экосистемы даёт более глубокое понимание trade-offs каждого подхода.
 
-**[[kotlin-multiplatform]]** — KMP демонстрирует уникальную эволюцию JVM-языка за пределы JVM: один язык компилируется в JVM bytecode, Native (LLVM) и JavaScript. Ни один другой JVM-язык не достиг такого уровня кроссплатформенности. Понимание экосистемы JVM-языков помогает оценить амбициозность и уникальность KMP-подхода.
+**kotlin-multiplatform** — KMP демонстрирует уникальную эволюцию JVM-языка за пределы JVM: один язык компилируется в JVM bytecode, Native (LLVM) и JavaScript. Ни один другой JVM-язык не достиг такого уровня кроссплатформенности. Понимание экосистемы JVM-языков помогает оценить амбициозность и уникальность KMP-подхода.
 
 **[[java-modern-features]]** — Java 8-21 активно перенимает идеи из альтернативных JVM-языков: lambdas из Scala, records из Kotlin data classes, virtual threads как ответ на Kotlin coroutines. Сравнение оригинальных реализаций в альтернативных языках с адаптациями в Java показывает компромиссы backward compatibility. Изучайте параллельно для понимания эволюции экосистемы.
 
