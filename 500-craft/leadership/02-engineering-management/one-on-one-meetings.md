@@ -744,7 +744,7 @@ that it's the employee's meeting, not yours."
 
 ### Связи с другими разделами
 - [[communication/difficult-conversations]] — hard talks
-- [[career/growth/]] — career development discussions
+- [[career-moc]] — career development discussions
 
 ---
 

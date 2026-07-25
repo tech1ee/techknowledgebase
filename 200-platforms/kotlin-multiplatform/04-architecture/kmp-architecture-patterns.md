@@ -1056,7 +1056,7 @@ class LogoutUseCase(
 | SOLID Principles | Clean Architecture foundation | [[solid-principles]] |
 | Separation of Concerns | Layer isolation | [[separation-of-concerns]] |
 | Dependency Inversion | Repository pattern | [[dependency-inversion-principle]] |
-| Pure Functions | Reducer predictability | [[functional-programming-basics]] |
+| Pure Functions | Reducer predictability | [[functional-programming]] |
 
 ---
 

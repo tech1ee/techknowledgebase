@@ -670,8 +670,8 @@ Even if they're your "10x engineer."
 - [[onboarding]] — transmitting culture
 
 ### Связи с другими разделами
-- [[communication/]] — culture of communication
-- [[thinking/]] — decision-making culture
+- [[communication-moc]] — culture of communication
+- [[thinking-moc]] — decision-making culture
 
 ---
 

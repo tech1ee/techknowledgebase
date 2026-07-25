@@ -434,4 +434,4 @@ Two Pointers, Sliding Window, Binary Search, DFS/BFS, Intervals, Monotonic Stack
 
 ---
 
-[[_career-moc|← Career MOC]] | [[coding-challenges|Coding Challenges →]]
+[[career-moc|← Career MOC]] | [[coding-challenges|Coding Challenges →]]

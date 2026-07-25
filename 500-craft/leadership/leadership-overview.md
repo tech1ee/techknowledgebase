@@ -308,9 +308,9 @@ LEVEL 4: Executive (ongoing)
 
 | Раздел | Связь |
 |--------|-------|
-| [[communication/]] | Feedback, difficult conversations, presentations |
-| [[career/]] | Staff+ engineering, salary negotiation, interviews |
-| [[thinking/]] | Mental models, decision-making, cognitive biases |
+| [[communication-moc]] | Feedback, difficult conversations, presentations |
+| [[career-moc]] | Staff+ engineering, salary negotiation, interviews |
+| [[thinking-moc]] | Mental models, decision-making, cognitive biases |
 
 ---
 

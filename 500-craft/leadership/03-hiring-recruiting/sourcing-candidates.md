@@ -695,7 +695,7 @@ LONG-TERM
 
 ### Связи с другими разделами
 - [[team-building/team-culture]] — employer brand
-- [[career/]] — candidate perspective
+- [[career-moc]] — candidate perspective
 
 ---
 

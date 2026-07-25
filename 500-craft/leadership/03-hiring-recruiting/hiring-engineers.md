@@ -776,7 +776,7 @@ Great credentials, poor interview
 - [[making-offers]] — close candidates
 
 ### Связи с другими разделами
-- [[career/interview/]] — candidate perspective
+- [[career-moc]] — candidate perspective
 - [[team-building/onboarding]] — after hire
 
 ---

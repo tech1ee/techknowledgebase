@@ -720,7 +720,7 @@ ADD:
 
 ### Связи с другими разделами
 - [[scaling-engineering-org]] — multi-team
-- [[career/]] — growth paths
+- [[career-moc]] — growth paths
 
 ---
 

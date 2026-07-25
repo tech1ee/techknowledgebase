@@ -717,7 +717,7 @@ ADDITIONAL:
 
 ### Связи с другими разделами
 - [[career/interview/leadership]] — candidate perspective
-- [[communication/]] — communication assessment
+- [[communication-moc]] — communication assessment
 
 ---
 

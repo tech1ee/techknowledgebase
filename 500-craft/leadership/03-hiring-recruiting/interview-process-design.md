@@ -711,8 +711,8 @@ If can't decide — problem is criteria, not data.
 - [[sourcing-candidates]] — pipeline для interviews
 
 ### Связи с другими разделами
-- [[career/interview/]] — perspective кандидата
-- [[communication/]] — communication в interviews
+- [[career-moc]] — perspective кандидата
+- [[communication-moc]] — communication в interviews
 
 ---
 

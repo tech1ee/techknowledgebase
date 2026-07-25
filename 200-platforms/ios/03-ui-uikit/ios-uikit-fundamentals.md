@@ -1488,7 +1488,7 @@ extension GestureViewController: UIGestureRecognizerDelegate {
 - [[ios-core-animation]] - CALayer и Core Animation framework
 - [[ios-uitableview-collectionview]] - Специализированные UIScrollView subclasses
 - [[ios-custom-drawing]] - Core Graphics и custom draw(_:)
-- [[ios-view-controller-lifecycle]] - Жизненный цикл UIViewController
+- [[ios-viewcontroller-lifecycle]] - Жизненный цикл UIViewController
 - [[ios-interface-builder]] - XIB и Storyboards
 - [[ios-size-classes]] - Adaptive layout для iPad/iPhone
 - [[ios-accessibility-uikit]] - VoiceOver и accessibility в UIKit

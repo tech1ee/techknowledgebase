@@ -283,9 +283,9 @@ LEVEL 4: Leadership (ongoing)
 
 | Раздел | Связь |
 |--------|-------|
-| [[career/]] | Salary negotiation, behavioral interview |
-| [[thinking/]] | Cognitive biases, mental models |
-| [[leadership/]] | Management, team dynamics |
+| [[career-moc]] | Salary negotiation, behavioral interview |
+| [[thinking-moc]] | Cognitive biases, mental models |
+| [[leadership-moc]] | Management, team dynamics |
 
 ---
 

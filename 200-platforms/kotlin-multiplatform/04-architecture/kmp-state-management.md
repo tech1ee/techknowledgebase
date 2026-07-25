@@ -1020,7 +1020,7 @@ withContext(Dispatchers.Main.immediate) {
 | Immutability | Predictable state updates | [[immutability-principles]] |
 | Concurrency | Thread-safe operations | [[concurrency-primitives]] |
 | Hot vs Cold Streams | StateFlow vs Flow | [[reactive-programming-paradigm]] |
-| Structural Sharing | Efficient copy() | [[persistent-data-structures]] |
+| Structural Sharing | Efficient copy() | [[persistent-structures]] |
 
 ---
 

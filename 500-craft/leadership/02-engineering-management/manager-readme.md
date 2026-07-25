@@ -601,7 +601,7 @@ Edit ruthlessly:
 
 ### Связи с другими разделами
 - [[communication/communication-styles]] — self-awareness
-- [[career/]] — self-presentation
+- [[career-moc]] — self-presentation
 
 ---
 
