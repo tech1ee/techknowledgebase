@@ -32,7 +32,7 @@ next_review:
 
 # Микросервисы vs Монолит: когда что выбирать
 
-> 61% компаний внедрили микросервисы, 42% консолидировали обратно (CNCF 2025). Amazon Prime Video сэкономил 90% затрат, вернувшись к монолиту. 60% команд жалеют о переходе на микросервисы для малых/средних приложений (Gartner 2025).
+> Индустрия прошла полный цикл: от «микросервисы по умолчанию» к «монолит первым, дробить по боли». Показательный кейс — Amazon Prime Video, который [сократил затраты на 90%](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90), собрав распределённый пайплайн обратно в один процесс (март 2023).
 
 ---
 
@@ -52,11 +52,11 @@ next_review:
 | **SOA** | Gartner | 1996 | Service-Oriented Architecture — предшественник микросервисов |
 | **Microservices term** | James Lewis & Fred George | 2011 | Впервые использован на workshop |
 | **Microservices article** | Lewis & Fowler | 2014 | Каноническое определение: "independently deployable services organized around business capabilities" |
-| **Conway's Law** | Conway, M. | 1967 | "Organizations design systems that mirror their communication structures" |
+| **Conway's Law** | Conway, M. | 1968 | "Organizations design systems that mirror their communication structures" (*How Do Committees Invent?*, Datamation) |
 
 ### Conway's Law и архитектура
 
-> **Conway's Law (1967):** "Any organization that designs a system will produce a design whose structure is a copy of the organization's communication structure."
+> **Conway's Law (1968):** "Any organization that designs a system will produce a design whose structure is a copy of the organization's communication structure."
 
 **Следствие (Inverse Conway Maneuver):** чтобы получить нужную архитектуру (микросервисы), нужно сначала реорганизовать команды. Монолит с 3 разработчиками — правильно. Микросервисы с 3 разработчиками — антипаттерн.
 
@@ -85,18 +85,17 @@ next_review:
 
 **Индустрия переосмысливает микросервисы:**
 
-| Метрика | Источник | Значение |
-|---------|----------|----------|
-| Внедрили микросервисы | O'Reilly 2024 | 61% enterprise |
-| Вернулись к монолитам | O'Reilly 2024 | 29% компаний |
-| Консолидировали сервисы | CNCF 2025 | 42% организаций |
-| Жалеют о переходе | Gartner 2025 | 60% для small/medium apps |
-| Дополнительные затраты на отладку | DZone 2024 | +35% времени |
-| Overhead TCO | FinOps 2025 | +50-100% |
+| Сдвиг | Что за ним стоит |
+|---|---|
+| «Монолит первым» стал мейнстримной рекомендацией | [Fowler, MonolithFirst](https://martinfowler.com/bliki/MonolithFirst.html) — границы сервисов нельзя угадать до того, как система поработала |
+| Появился признанный средний слой — модульный монолит | [Spring Modulith](https://docs.spring.io/spring-modulith/) вышел в GA (2023): модульные границы, проверяемые тестами, без сетевых вызовов |
+| Публичные откаты к монолиту перестали быть табу | [Prime Video](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90) (2023), [Istio: микросервисы control plane → монолит istiod](https://istio.io/latest/blog/2020/istiod/) (2020) |
 
-### Ключевой кейс 2024: Amazon Prime Video
+> ⚠️ Ходовые цифры вида «61% внедрили / 29% вернулись / 60% жалеют» гуляют по блогам без прослеживаемого первоисточника. Здесь они не приводятся: решение об архитектуре принимается по механике и своим ограничениям, а не по чужому проценту.
 
-В марте 2024 команда Amazon Prime Video опубликовала статью о миграции **обратно к монолиту**:
+### Ключевой кейс: Amazon Prime Video (2023)
+
+В марте 2023 команда Amazon Prime Video опубликовала статью о миграции **обратно к монолиту**:
 
 ```
 Было: Микросервисы + Step Functions + S3
@@ -183,9 +182,9 @@ Shopify — один из крупнейших e-commerce платформ в м
 
 *Важный момент:* проблема Friendster была не в выборе "монолит vs микросервисы". Проблема была в том, что они игнорировали архитектурные проблемы, пока не стало слишком поздно.
 
-### 29% вернулись обратно
+### Почему возвращаются обратно
 
-По данным O'Reilly за 2024 год, почти треть компаний, внедривших микросервисы, вернулась к монолитной архитектуре.
+Откаты с микросервисов на монолит — регулярное явление, и причины у них однотипные.
 
 Типичные причины:
 - "Мы недооценили сложность distributed systems"
@@ -549,13 +548,13 @@ app/
 
 | # | Источник | Тип | Вклад |
 |---|----------|-----|-------|
-| 1 | [O'Reilly: Microservices Adoption Report 2024](https://www.oreilly.com/) | Исследование | 61% adoption, 29% returned |
-| 2 | [CNCF Annual Survey 2025](https://www.cncf.io/) | Исследование | 42% consolidated services |
-| 3 | [Amazon Prime Video: Monolith Case Study 2024](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90) | Кейс | 90% cost reduction |
+| 1 | [Amazon Prime Video: Scaling up the audio/video monitoring service (2023)](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90) | Кейс | 90% cost reduction при возврате к монолиту |
+| 2 | [Istio: Introducing istiod (2020)](https://istio.io/latest/blog/2020/istiod/) | Кейс | Консолидация микросервисов control plane в один бинарь |
+| 3 | [Sam Newman. *Building Microservices*, 2nd ed. (2021)](https://samnewman.io/books/building_microservices_2nd_edition/) | Книга | Каноническая работа по декомпозиции и её цене |
 | 4 | [Spring Modulith Documentation](https://docs.spring.io/spring-modulith/) | Документация | Modular monolith patterns |
-| 5 | [Gartner: Application Architecture Trends 2025](https://www.gartner.com/) | Исследование | 60% regret for small apps |
+| 5 | [Martin Fowler: MicroservicePremium](https://martinfowler.com/bliki/MicroservicePremium.html) | Эксперт | Цена входа в микросервисы |
 | 6 | [Martin Fowler: Monolith First](https://martinfowler.com/bliki/MonolithFirst.html) | Эксперт | Evolutionary architecture |
-| 7 | [DZone: Microservices Debugging Challenges 2024](https://dzone.com/) | Статья | +35% debugging time |
+| 7 | [Google SRE Book: Distributed Systems Tracing (Dapper)](https://research.google/pubs/pub36356/) | Исследование | Почему отладка распределённой системы требует отдельной инфраструктуры |
 | 8 | [InfoQ: Modular Monolith Architecture](https://www.infoq.com/articles/modular-monolith-architecture/) | Статья | Modular patterns |
 | 9 | [Atlassian: Microservices vs Monolithic](https://www.atlassian.com/microservices/microservices-architecture/microservices-vs-monolith) | Руководство | Comparison guide |
 | 10 | [DEV.to: From Monolith to Microservices Case Studies](https://dev.to/joswellahwasike/from-monolith-to-microservices-real-world-case-studies-and-lessons-learned-5gf) | Кейсы | Real-world experiences |
@@ -582,7 +581,7 @@ app/
 > [!question]- Как отличить настоящие микросервисы от Distributed Monolith? Назовите 3 ключевых признака антипаттерна и способы их устранения.
 > **Distributed Monolith признаки:** 1) Координированные релизы — "деплоим все вместе по пятницам" (fix: независимые контракты через API versioning). 2) Общая БД — сервисы читают чужие таблицы напрямую (fix: database-per-service + API для данных). 3) Circular dependencies — A→B→C→A (fix: event-driven decoupling, выделение shared kernel). Дополнительно: shared libraries с бизнес-логикой = скрытый coupling. Правило: если нельзя деплоить сервис независимо — это не микросервис.
 
-> [!question]- 29% компаний вернулись с микросервисов на монолит (O'Reilly 2024). Какие три главные причины и как их можно было предотвратить?
+> [!question]- Компании регулярно возвращаются с микросервисов на монолит. Какие три главные причины и как их можно было предотвратить?
 > 1) **Недооценка distributed systems** — timeout, retry, circuit breaker, eventual consistency — это не "потом добавим", а фундамент. Предотвращение: инвестировать в инфраструктурную команду ДО миграции. 2) **Latency:** function call ~1ns vs HTTP call ~1-10ms (×1M разница). Предотвращение: идентифицировать hot paths и оставить их внутри одного сервиса. 3) **Debugging hell:** запрос через 6 сервисов, где ошибка? Предотвращение: distributed tracing (Jaeger/Zipkin) и centralized logging с самого начала, а не после проблем.
 
 ---
@@ -603,7 +602,7 @@ app/
 
 Какой overhead дают микросервисы по сравнению с монолитом?
 ?
-Latency: function call ~1ns vs HTTP ~1-10ms (×1M). Debugging: +35% времени (DZone 2024). TCO: +50-100% (FinOps 2025). Инфраструктура: Service Discovery + API Gateway + Load Balancer + Message Queue + Tracing + Logging = 6+ систем.
+Latency: function call ~1ns vs HTTP ~1-10ms (×1M). Debugging: один запрос идёт через N сервисов — без distributed tracing локализация ошибки кратно дороже. Инфраструктура: Service Discovery + API Gateway + Load Balancer + Message Queue + Tracing + Logging = 6+ систем, которые надо содержать.
 
 4 правила модульного монолита?
 ?
