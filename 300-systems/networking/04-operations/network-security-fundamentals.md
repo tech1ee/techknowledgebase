@@ -1,25 +1,32 @@
 ---
 title: "Network Security Fundamentals"
 created: 2025-01-15
-modified: 2026-02-13
+modified: 2026-07-25
 tags:
   - topic/networking
   - topic/security
   - firewall
-  - encryption
-  - tls
+  - ddos
+  - zero-trust
   - type/concept
-  - level/beginner
+  - level/intermediate
 related:
-  - [network-dns-tls]]
+  - "[[network-dns-tls]]"
   - "[[network-cloud-modern]]"
-  - "[[authentication-authorization]"
+  - "[[authentication-authorization]]"
+prerequisites:
+  - "[[network-fundamentals-for-developers]]"
+  - "[[security-fundamentals]]"
 status: published
-reading_time: 74
+reading_time: 42
 difficulty: 4
 ---
 
 # Network Security Fundamentals
+
+> Безопасность **канала и периметра**: как трафик фильтруется, как выдерживается DDoS, как устроен Zero Trust на уровне сети и почему внутренняя сеть — не безопасная зона.
+
+**Границы материала.** Общая дисциплина ИБ — CIA Triad, Керкгоффс, Defense in Depth, least privilege, риск-менеджмент, compliance — живёт в [[security-fundamentals]] и здесь не пересказывается. Механика DNSSEC, DoH/DoT, TLS-handshake и цепочек сертификатов — в [[network-dns-tls]]; конфигурация HTTPS и pinning — в [[security-https-tls]]; уязвимости уровня приложения (OWASP Top 10, SQLi, XSS, CSRF) — в [[web-security-owasp]].
 
 ---
 
@@ -28,201 +35,41 @@ difficulty: 4
 | Тема | Зачем нужно | Где изучить |
 |------|-------------|-------------|
 | **Сетевые основы** | Понимание IP, TCP, HTTP | [[network-fundamentals-for-developers]] |
-| **TLS/HTTPS** | Основы шифрования | [[network-dns-tls]] |
+| **Основы ИБ** | CIA, defense in depth, least privilege | [[security-fundamentals]] |
+| **TLS/HTTPS** | Основы шифрования канала | [[network-dns-tls]] |
 | **Облачные сети** | Security Groups, VPC | [[network-cloud-modern]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ✅ Да | Критически важно знать |
-| **Intermediate** | ✅ Да | Основная аудитория |
-| **Advanced** | ✅ Да | Zero Trust, DDoS |
 
 ### Терминология для новичков
 
-> 💡 **Network Security** = защита данных при передаче по сети. Кто-то может подслушать, подменить, или заблокировать — от этого защищаемся.
+> 💡 **Network Security** = защита данных при передаче по сети. Кто-то может подслушать, подменить или заблокировать — от этого защищаемся.
 
 | Термин | Значение | Аналогия для новичка |
 |--------|----------|---------------------|
 | **Firewall** | Фильтр трафика по правилам | **Охранник на входе** — кого пускать |
-| **Encryption** | Шифрование данных | **Секретный код** — без ключа не прочитать |
-| **TLS/SSL** | Шифрование соединения | **Конверт с печатью** — никто не вскроет |
 | **DDoS** | Distributed Denial of Service | **Толпа блокирует вход** — никто не пройдёт |
 | **Zero Trust** | Не доверяй никому | **Проверяй каждого** — даже "своих" |
+| **Микросегментация** | Изоляция сервисов друг от друга | **Отсеки на корабле** — пробоина не топит судно |
+| **mTLS** | Взаимная TLS-аутентификация | **Оба показывают удостоверение** |
 | **VPN** | Защищённый туннель | **Труба внутри трубы** — никто не видит что внутри |
 | **IDS/IPS** | Обнаружение/предотвращение вторжений | **Сигнализация** — кричит при взломе |
-| **CIA Triad** | Confidentiality, Integrity, Availability | **Три кита безопасности** |
-| **Man-in-the-Middle** | Атака посредника | **Подслушивание разговора** |
+| **Lateral movement** | Перемещение атакующего внутри сети | **Вор ходит по этажам после взлома двери** |
 | **Spoofing** | Подмена источника | **Поддельное удостоверение** |
 
 ---
 
-## Теоретические основы: формальный базис информационной безопасности
-
-### Принцип Керкгоффса (1883)
-
-> **Принцип (Auguste Kerckhoffs, 1883):** Криптосистема должна быть безопасной, даже если всё о системе, кроме **ключа**, известно противнику.
-
-Переформулировка Шеннона (1949): "Враг знает систему" (The enemy knows the system). Это фундаментальный принцип — **security through obscurity не работает**. Вся безопасность должна опираться на секретность ключа, а не алгоритма.
-
-Следствия для практики:
-- Открытые алгоритмы (AES, RSA, TLS) **безопаснее** проприетарных
-- Код шифрования должен быть публично проверяемым (open-source)
-- Обфускация ≠ безопасность
-
-### Совершенная секретность Шеннона (1949)
-
-> **Определение (Shannon, 1949, "Communication Theory of Secrecy Systems"):** Криптосистема обладает **совершенной секретностью** (perfect secrecy), если для любого открытого текста M и шифротекста C: P(M|C) = P(M) — наблюдение шифротекста не даёт **никакой** информации об открытом тексте.
-
-**Теорема Шеннона:** Совершенная секретность достижима ⟺ пространство ключей ≥ пространство сообщений. Единственная практическая реализация — **One-Time Pad** (одноразовый блокнот). Все реальные шифры (AES, ChaCha20) — **вычислительно безопасны** (computationally secure), но не совершенно секретны.
-
-### CIA Triad: формальная модель
-
-Saltzer & Schroeder (1975), "The Protection of Information in Computer Systems" — формализация трёх свойств:
-
-| Свойство | Формальное определение | Типичные атаки | Типичные защиты |
-|----------|----------------------|----------------|-----------------|
-| **Confidentiality** | Информация доступна только авторизованным субъектам: ∀s ∉ Auth(r): read(s, r) = ⊥ | Перехват, утечка | Шифрование, ACL |
-| **Integrity** | Информация не изменена неавторизованно: hash(data_received) = hash(data_sent) | MITM, подмена | HMAC, цифровые подписи |
-| **Availability** | Ресурс доступен авторизованным субъектам в разумное время: response_time(r) ≤ T_max | DDoS, resource exhaustion | Rate limiting, redundancy |
-
-Расширения: **CIA + Non-Repudiation** (невозможность отрицания авторства) + **Authenticity** (подтверждение подлинности источника).
-
-### Модель угроз Долева-Яо (1983)
+## Теоретическая основа: модель угроз Долева-Яо
 
 > **Модель (Dolev & Yao, 1983):** Атакующий может **перехватывать, модифицировать, удалять и создавать** любые сообщения в канале связи. Единственное ограничение — он не может сломать криптографические примитивы (шифрование, подпись) без знания ключа.
 
-Это стандартная модель для анализа протоколов безопасности (TLS, SSH, OAuth). Все протоколы безопасности проектируются исходя из того, что **канал полностью контролируется противником**.
+Это стандартная модель для анализа сетевых протоколов (TLS, SSH, OAuth), и именно из неё вытекает вся эта заметка: **канал полностью контролируется противником**. Отсюда — шифрование по умолчанию, аутентификация каждого хопа и отказ от идеи «внутренняя сеть безопасна».
 
-### Принципы защиты (Saltzer & Schroeder, 1975)
-
-| Принцип | Суть | Пример |
-|---------|------|--------|
-| **Least Privilege** | Минимальные необходимые привилегии | Microservice с read-only доступом к БД |
-| **Defense in Depth** | Несколько слоёв защиты | Firewall + TLS + auth + encryption at rest |
-| **Fail-Safe Defaults** | По умолчанию — запрет | deny-all firewall rule |
-| **Complete Mediation** | Каждый доступ проверяется | Zero Trust: verify every request |
-| **Economy of Mechanism** | Простота = безопасность | Минимальная attack surface |
-
-### Связи
-
-- [[network-dns-tls]] — TLS как реализация криптографических принципов
-- [[authentication-authorization]] — AAA как реализация CIA
-- [[architecture-distributed-systems]] — безопасность в распределённых системах
+Соседние формализмы — принцип Керкгоффса, совершенная секретность Шеннона, восемь принципов защиты Saltzer & Schroeder — разобраны в [[security-fundamentals]]; сетевые практики ниже на них опираются.
 
 ---
 
 ## Часть 1: Интуиция без кода
 
-> Прежде чем погружаться в технические детали, построим ментальные образы для ключевых концепций безопасности
-
-### Аналогия 1: CIA Triad как три столпа здания
-
-**Три столпа информационной безопасности:**
-```
-                    БЕЗОПАСНОСТЬ
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-         ▼               ▼               ▼
-┌─────────────┐  ┌─────────────┐  ┌─────────────┐
-│CONFIDENTIAL-│  │  INTEGRITY  │  │AVAILABILITY │
-│    ITY      │  │             │  │             │
-├─────────────┤  ├─────────────┤  ├─────────────┤
-│ Секретность │  │ Целостность │  │ Доступность │
-│             │  │             │  │             │
-│ "Только те, │  │ "Данные не  │  │ "Работает,  │
-│  кому можно"│  │ изменены"   │  │ когда нужно"│
-└─────────────┘  └─────────────┘  └─────────────┘
-```
-
-**Аналогия с банком:**
-```
-┌─────────────────────────────────────────────────────┐
-│  CONFIDENTIALITY (Секретность)                      │
-│  ═══════════════════════════                        │
-│  Только владелец счёта видит свой баланс            │
-│  Кассир не рассказывает другим клиентам             │
-│                                                     │
-│  Угрозы: Подслушивание, утечка данных               │
-│  Защита: Шифрование, контроль доступа               │
-├─────────────────────────────────────────────────────┤
-│  INTEGRITY (Целостность)                            │
-│  ═══════════════════════                            │
-│  Перевод 1000₽ остаётся 1000₽, не становится 10₽    │
-│  История операций не изменена                       │
-│                                                     │
-│  Угрозы: Подмена данных, MITM                       │
-│  Защита: Хеши, цифровые подписи, HTTPS              │
-├─────────────────────────────────────────────────────┤
-│  AVAILABILITY (Доступность)                         │
-│  ═══════════════════════════                        │
-│  Банкомат работает 24/7                             │
-│  Вы можете снять деньги в любое время               │
-│                                                     │
-│  Угрозы: DDoS, отказы оборудования                  │
-│  Защита: Резервирование, rate limiting              │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 2: Defense in Depth как средневековый замок
-
-**Один слой защиты — катастрофа:**
-```
-        Атакующий
-            │
-            ▼
-    ┌───────────────┐
-    │   FIREWALL    │  ← Единственная защита
-    └───────┬───────┘
-            │
-            ▼ (если пробили — всё открыто)
-    ┌───────────────┐
-    │    ДАННЫЕ     │  ← Беззащитны!
-    └───────────────┘
-```
-
-**Многоуровневая защита — как замок:**
-```
-                    ┌─────────────────────────────┐
-                    │      РОВ С ВОДОЙ            │ ← Периметр (Firewall, WAF)
-                    │  ┌─────────────────────┐    │
-                    │  │   ВНЕШНЯЯ СТЕНА     │    │ ← Сеть (Segmentation, IDS)
-                    │  │  ┌───────────────┐  │    │
-                    │  │  │ ВНУТРЕННЯЯ    │  │    │ ← Хост (Антивирус, hardening)
-                    │  │  │    СТЕНА      │  │    │
-                    │  │  │  ┌─────────┐  │  │    │
-                    │  │  │  │ БАШНЯ   │  │  │    │ ← Приложение (Валидация)
-                    │  │  │  │ ┌─────┐ │  │  │    │
-                    │  │  │  │ │СЕЙФ │ │  │  │    │ ← Данные (Шифрование)
-                    │  │  │  │ └─────┘ │  │  │    │
-                    │  │  │  └─────────┘  │  │    │
-                    │  │  └───────────────┘  │    │
-                    │  └─────────────────────┘    │
-                    └─────────────────────────────┘
-
-Атакующий должен пробить ВСЕ слои — крайне сложно!
-```
-
-**Слои защиты на практике:**
-```
-┌─────────────────────────────────────────────────────┐
-│  СЛОЙ             │  ЧТО ЗАЩИЩАЕТ  │  ПРИМЕРЫ      │
-├─────────────────────────────────────────────────────┤
-│  1. Периметр      │  Внешняя граница│ Firewall, WAF │
-│  2. Сеть          │  Трафик внутри  │ IDS/IPS, VLAN │
-│  3. Хост          │  Каждый сервер  │ Antivirus, SELinux│
-│  4. Приложение    │  Код            │ Input validation│
-│  5. Данные        │  Информация     │ Encryption, DLP│
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 3: Zero Trust как аэропорт
+### Аналогия 1: Zero Trust как аэропорт
 
 **Старая модель "Castle & Moat" — офис с пропуском:**
 ```
@@ -273,7 +120,7 @@ Saltzer & Schroeder (1975), "The Protection of Information in Computer Systems" 
 
 ---
 
-### Аналогия 4: DDoS как толпа, блокирующая вход
+### Аналогия 2: DDoS как толпа, блокирующая вход
 
 **Обычный магазин:**
 ```
@@ -334,9 +181,8 @@ Saltzer & Schroeder (1975), "The Protection of Information in Computer Systems" 
 
 ---
 
-### Аналогия 5: Firewall как охранник с чек-листом
+### Аналогия 3: Firewall как охранник с чек-листом
 
-**Firewall — это охранник на входе:**
 ```
 ┌─────────────────────────────────────────────────────┐
 │                                                     │
@@ -373,9 +219,7 @@ Saltzer & Schroeder (1975), "The Protection of Information in Computer Systems" 
 
 ---
 
-## Часть 2: Почему это сложно
-
-> 6 типичных ошибок в сетевой безопасности
+## Часть 2: Почему это сложно — четыре сетевые ошибки
 
 ### Ошибка 1: Security by obscurity
 
@@ -406,8 +250,8 @@ $ nuclei -u target.com          # Автоматический поиск уяз
 
 **РЕШЕНИЕ:**
 ```
-Принцип Керкгоффса: безопасность системы должна зависеть
-ТОЛЬКО от секретности ключа, а не от незнания алгоритма.
+Принцип Керкгоффса (см. security-fundamentals): безопасность
+системы должна зависеть ТОЛЬКО от секретности ключа.
 
 ✅ Предполагай, что атакующий ЗНАЕТ структуру системы
 ✅ Защищай endpoints аутентификацией, а не скрытием
@@ -462,99 +306,7 @@ $ nuclei -u target.com          # Автоматический поиск уяз
 
 ---
 
-### Ошибка 3: Хранение секретов в коде
-
-**СИМПТОМ:**
-```python
-# config.py
-DATABASE_URL = "postgresql://admin:SuperSecret123@db.prod.com/main"
-AWS_SECRET_KEY = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-API_KEY = "sk-prod-abc123def456..."
-
-# .env (но .env случайно попал в git)
-```
-
-**ПОЧЕМУ ЭТО ОПАСНО:**
-```
-1. Git history хранит ВСЁ навсегда
-   └── Даже если удалили — можно найти
-
-2. GitHub сканирует публичные репо
-   └── Боты собирают credentials за секунды
-
-3. Сотрудник ушёл → у него копия репо с секретами
-
-4. CI/CD логи могут показать переменные окружения
-```
-
-**РЕШЕНИЕ:**
-```bash
-# 1. Используй secrets manager
-AWS_SECRET_KEY=$(aws secretsmanager get-secret-value --secret-id prod/db)
-
-# 2. .env НИКОГДА в git
-echo ".env" >> .gitignore
-
-# 3. Сканируй репо на секреты
-git secrets --scan
-trufflehog git file://./
-
-# 4. Ротация секретов
-# Если секрет утёк — немедленно меняй ВСЕ связанные credentials
-
-# 5. Разные секреты для dev/staging/prod
-# Утечка dev-credentials не компрометирует production
-```
-
----
-
-### Ошибка 4: Логирование sensitive data
-
-**СИМПТОМ:**
-```python
-# "Для отладки"
-logger.info(f"Login attempt: user={username}, password={password}")
-logger.debug(f"API request: {request.headers}")  # Включая Authorization
-logger.info(f"Processing payment: card={card_number}, cvv={cvv}")
-```
-
-**ПОЧЕМУ ЭТО ОПАСНО:**
-```
-1. Логи часто хранятся без шифрования
-2. Логи доступны команде поддержки, DevOps, аналитикам
-3. Логи отправляются в ELK/Splunk — расширяется круг доступа
-4. Старые логи могут храниться годами
-5. При взломе log-сервера — массовая утечка credentials
-6. GDPR/PCI DSS запрещают логировать такие данные
-```
-
-**РЕШЕНИЕ:**
-```python
-# НИКОГДА не логируй:
-# - Пароли (даже хешированные)
-# - Токены и API ключи
-# - Номера карт, CVV
-# - Персональные данные (без маскирования)
-
-# Маскирование
-def mask_card(card: str) -> str:
-    return f"****-****-****-{card[-4:]}"
-
-logger.info(f"Payment: card={mask_card(card_number)}")
-# Output: Payment: card=****-****-****-1234
-
-# Структурированное логирование без sensitive fields
-logger.info("Login attempt", extra={
-    "user_id": user.id,
-    "ip": request.ip,
-    "success": False,
-    # НЕТ password!
-})
-```
-
----
-
-### Ошибка 5: Отключение проверки сертификатов
+### Ошибка 3: Отключение проверки сертификатов
 
 **СИМПТОМ:**
 ```python
@@ -605,7 +357,7 @@ requests.get(url, verify='/path/to/ca-bundle.crt')
 
 ---
 
-### Ошибка 6: Устаревшие версии TLS
+### Ошибка 4: Устаревшие версии TLS
 
 **СИМПТОМ:**
 ```nginx
@@ -632,108 +384,15 @@ ssl_ciphers ALL:!aNULL;
 * TLS 1.2 безопасен с правильными cipher suites
 ```
 
-**РЕШЕНИЕ:**
-```nginx
-# Только современные протоколы
-ssl_protocols TLSv1.2 TLSv1.3;
+**РЕШЕНИЕ:** `ssl_protocols TLSv1.2 TLSv1.3;` плюс современный набор cipher suites. Готовый конфиг nginx и порядок выката HSTS — в [[security-https-tls]]; почему TLS 1.3 устроен именно так — в [[network-dns-tls]].
 
-# Безопасные cipher suites
-ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;
-
-# Сервер выбирает cipher (не клиент)
-ssl_prefer_server_ciphers on;
-
-# Проверка конфигурации:
-# https://www.ssllabs.com/ssltest/
-# Цель: A+ рейтинг
-```
+> Прикладные ошибки, которые часто идут в одном списке с сетевыми — секреты в коде, логирование паролей и токенов, отсутствие security headers — разобраны в [[security-fundamentals]] (раздел «Для разработчиков») и [[web-security-owasp]].
 
 ---
 
 ## Часть 3: Ментальные модели
 
-### Модель 1: Думай как атакующий (Threat Modeling)
-
-```
-┌─────────────────────────────────────────────────────┐
-│  ВОПРОС ЗАЩИТНИКА         │  ВОПРОС АТАКУЮЩЕГО      │
-├─────────────────────────────────────────────────────┤
-│  "Как защитить систему?"  │  "Как проникнуть?"      │
-│                           │                         │
-│  Начинает с активов       │  Начинает с точек входа │
-│  "Что ценного?"           │  "Что открыто?"         │
-│                           │                         │
-│  Добавляет защиту         │  Ищет слабое звено      │
-│  "Больше слоёв"           │  "Где дыра?"            │
-└─────────────────────────────────────────────────────┘
-
-Методология STRIDE (Microsoft):
-┌────────────────┬───────────────────────────────────┐
-│ S - Spoofing   │ Могу ли я притвориться кем-то?    │
-│ T - Tampering  │ Могу ли я изменить данные?        │
-│ R - Repudiation│ Могу ли я отрицать действия?      │
-│ I - Info Disc. │ Могу ли я получить секреты?       │
-│ D - DoS        │ Могу ли я сломать доступность?    │
-│ E - Elevation  │ Могу ли я повысить привилегии?    │
-└────────────────┴───────────────────────────────────┘
-```
-
----
-
-### Модель 2: Принцип минимальных привилегий
-
-```
-┌─────────────────────────────────────────────────────┐
-│  ВОПРОС: Какой доступ нужен для работы?             │
-│                                                     │
-│  ❌ НЕПРАВИЛЬНО: "Дай admin-права — так проще"      │
-│                                                     │
-│  ✅ ПРАВИЛЬНО: "Дай МИНИМУМ для выполнения задачи"  │
-└─────────────────────────────────────────────────────┘
-
-Примеры:
-┌─────────────────────────────────────────────────────┐
-│  СЕРВИС           │  ПЛОХО         │  ХОРОШО       │
-├─────────────────────────────────────────────────────┤
-│  Web-приложение   │  root          │  www-data     │
-│  CI/CD            │  AWS Admin     │  Только ECR   │
-│  Backup script    │  Full DB access│  Read-only    │
-│  Мониторинг       │  SELECT *      │  SELECT count │
-└─────────────────────────────────────────────────────┘
-
-Логика: если сервис взломан, атакующий получает
-только те права, которые были у сервиса.
-```
-
----
-
-### Модель 3: Модель слоёв (Security Onion)
-
-```
-            ┌─────────────────────────┐
-            │       ПЕРИМЕТР          │ ← Cloudflare, WAF
-            │  ┌─────────────────┐    │
-            │  │     СЕТЬ        │    │ ← Firewall, VPN
-            │  │  ┌───────────┐  │    │
-            │  │  │   ХОСТ    │  │    │ ← OS hardening
-            │  │  │  ┌─────┐  │  │    │
-            │  │  │  │ APP │  │  │    │ ← Input validation
-            │  │  │  │┌───┐│  │  │    │
-            │  │  │  ││DAT││  │  │    │ ← Encryption
-            │  │  │  │└───┘│  │  │    │
-            │  │  │  └─────┘  │  │    │
-            │  │  └───────────┘  │    │
-            │  └─────────────────┘    │
-            └─────────────────────────┘
-
-Правило: каждый слой работает НЕЗАВИСИМО.
-Если WAF пробили — firewall всё ещё защищает.
-Если firewall пробили — OS hardening всё ещё работает.
-```
-
----
-
-### Модель 4: Blast Radius (Радиус поражения)
+### Модель 1: Blast Radius (радиус поражения)
 
 ```
 Вопрос: "Если ЭТО взломают — что будет затронуто?"
@@ -760,9 +419,11 @@ ssl_prefer_server_ciphers on;
 └─────────────────────────────────────────────────────┘
 ```
 
+Сетевой эквивалент того же вопроса — микросегментация: «какие хосты увидит атакующий, оказавшись на этом поде?»
+
 ---
 
-### Модель 5: Assume Breach (Предполагай взлом)
+### Модель 2: Assume Breach (предполагай взлом)
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -789,130 +450,13 @@ ssl_prefer_server_ciphers on;
 └─────────────────────────────────────────────────────┘
 ```
 
----
-
-## Почему это важно
-
-Сетевая безопасность — это не отдельный этап, а **непрерывный процесс**. Каждое приложение, подключённое к сети, становится потенциальной мишенью.
-
-### Статистика 2024
-
-| Факт | Влияние |
-|------|---------|
-| Рост фишинговых атак на 36.6% (Q1 2024) | Человеческий фактор — главная уязвимость |
-| AI-усиленные атаки | Более убедительный social engineering |
-| Supply chain атаки (GitHub Actions, NPM) | Один взлом = тысячи жертв |
-| SSRF возвращается в топ угроз | Внутренние сервисы не защищены |
-
-### Цена ошибки
-
-- **Средняя стоимость data breach:** $4.45M (IBM, 2023)
-- **Downtime от DDoS:** $300K+ в час для e-commerce
-- **Репутационный ущерб:** невосполним
-
-> **Принцип:** Безопасность — это не фича, которую добавляют в конце. Это образ мышления с первой строки кода.
+Именно эта модель, а не «крепкий периметр», порождает Zero Trust — весь следующий раздел является её инженерным воплощением.
 
 ---
 
-## Модель угроз
+## SSRF: почему внутренняя сеть достижима снаружи
 
-### CIA Triad
-
-Три столпа информационной безопасности:
-
-```
-     ╭─────────────────╮
-     │ Confidentiality │
-     │  (Секретность)  │
-     ╰────────┬────────╯
-              │
-    ╭─────────┴─────────╮
-    │                   │
-╭───┴───╮         ╭─────┴────╮
-│Integrity│       │Availability│
-│(Целост-│        │(Доступ-   │
-│ность)  │        │ность)     │
-╰────────╯        ╰───────────╯
-```
-
-| Принцип | Угрозы | Защита |
-|---------|--------|--------|
-| **Confidentiality** | Перехват, утечки | Шифрование, контроль доступа |
-| **Integrity** | Подмена, tampering | Подписи, хеши, HTTPS |
-| **Availability** | DDoS, отказы | Резервирование, rate limiting |
-
-### Defense in Depth
-
-**Многоуровневая защита** — если один слой пробит, следующий остановит атакующего:
-
-```
-┌─────────────────────────────────────────┐
-│              Perimeter                  │ ← Firewall, WAF
-├─────────────────────────────────────────┤
-│              Network                    │ ← Сегментация, IDS/IPS
-├─────────────────────────────────────────┤
-│              Host                       │ ← OS hardening, антивирус
-├─────────────────────────────────────────┤
-│              Application                │ ← Валидация, CSP, CORS
-├─────────────────────────────────────────┤
-│              Data                       │ ← Шифрование, маскирование
-└─────────────────────────────────────────┘
-```
-
----
-
-## Основные векторы атак (2024)
-
-### 1. Фишинг и Social Engineering
-
-**#1 вектор атак в 2024 году.** Microsoft и Google — самые имитируемые бренды.
-
-**AI-усиление:**
-- Генерация персонализированных писем
-- Deepfake голосовых сообщений
-- Автоматический анализ жертв
-
-**Защита:**
-- MFA (не SMS!)
-- Security Awareness Training
-- Email-фильтрация (SPF, DKIM, DMARC)
-
-### 2. Компрометация учётных данных
-
-Атаки с использованием **valid credentials** переместились на 1 место.
-
-```
-Атакующий получает credentials → Входит легитимно →
-→ Повышает привилегии → Lateral movement → Exfiltration
-```
-
-**Защита:**
-- Principle of Least Privilege
-- Just-in-Time Access
-- Anomaly Detection (UEBA)
-
-### 3. Supply Chain атаки
-
-**Пример 2024:** Вредоносные зависимости в GitHub Actions → компрометация CI/CD.
-
-```
-Уязвимая зависимость
-       ↓
-Ваш package.json / requirements.txt
-       ↓
-Код выполняется в вашем окружении
-       ↓
-Атакующий получает доступ
-```
-
-**Защита:**
-- SBOM (Software Bill of Materials)
-- Dependency scanning (Dependabot, Snyk)
-- Lockfiles с хешами
-
-### 4. SSRF (Server-Side Request Forgery)
-
-OWASP Top 10, критичный вектор для cloud-native приложений.
+SSRF (Server-Side Request Forgery) — вектор, в котором сетевая топология важнее кода: атакующий заставляет **ваш** сервер сходить туда, куда сам не дотянется.
 
 ```
 Атакующий → Ваш сервер → Внутренний сервис (metadata API, Redis, DB)
@@ -920,18 +464,21 @@ OWASP Top 10, критичный вектор для cloud-native приложе
 
 **Пример (AWS):**
 ```bash
-# Получение credentials через SSRF
+# Получение credentials через metadata-сервис
 curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
 ```
 
-**Защита:**
-- Whitelist разрешённых URL
-- Network segmentation
-- IMDSv2 в AWS (требует токен)
+**Защита на сетевом уровне:**
+- Whitelist разрешённых исходящих URL/хостов
+- Network segmentation — приложение не должно достигать metadata-эндпоинта
+- IMDSv2 в AWS (требует токен, не отвечает на простой GET)
+- Egress-фильтрация: исходящий трафик по умолчанию тоже deny
+
+Остальные векторы (фишинг, компрометация учётных данных, supply chain) — это ландшафт угроз организации, он разобран в [[security-fundamentals]].
 
 ---
 
-## DDoS: Типы и защита
+## DDoS: типы и защита
 
 ### Почему DDoS так эффективен
 
@@ -942,7 +489,7 @@ curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
 - **2010-е:** Application-layer атаки (Slowloris), требовали умной фильтрации
 - **2020-е:** Смешанные multi-vector атаки, IoT ботнеты (Mirai), атаки на API
 
-**Почему это важно для разработчиков:** Даже если у вас Cloudflare впереди, application-layer DDoS может пройти. Ваш код должен уметь gracefully degradе под нагрузкой, а не падать полностью.
+**Почему это важно для разработчиков:** даже если у вас Cloudflare впереди, application-layer DDoS может пройти. Ваш код должен уметь gracefully degrade под нагрузкой, а не падать полностью.
 
 ### Три категории DDoS
 
@@ -963,6 +510,8 @@ curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
 Amplification factor: до 50x
 ```
 
+Защита со стороны резолвера (RRL, ограничение рекурсии) — в [[network-dns-tls]].
+
 ### Slowloris
 
 Держит тысячи соединений открытыми, отправляя данные очень медленно.
@@ -973,6 +522,8 @@ while True:
     sock.send(b"X-a: b\r\n")  # Частичный HTTP header
     time.sleep(10)            # Никогда не заканчивается
 ```
+
+Ключ к защите — таймауты на чтение заголовков (`client_header_timeout`) и лимит соединений с одного адреса, а не rate limiting по запросам: запросов-то мало.
 
 ### Стратегии защиты
 
@@ -989,7 +540,7 @@ location /api/ {
 **2. SYN Cookies:**
 ```bash
 # Включить SYN cookies (защита от SYN flood)
-echo 1 > /proc/sys/net/ipv4/tcp_syncookies
+sysctl -w net.ipv4.tcp_syncookies=1
 ```
 
 **3. Cloud-based DDoS protection:**
@@ -1022,9 +573,6 @@ echo 1 > /proc/sys/net/ipv4/tcp_syncookies
 
 ### Принцип: Never Trust, Always Verify
 
-Традиционная модель: **доверяем всему внутри периметра.**
-Zero Trust: **не доверяем ничему по умолчанию.**
-
 ```
 Традиционно:           Zero Trust:
 ┌──────────────┐       ┌──────────────┐
@@ -1040,20 +588,20 @@ Zero Trust: **не доверяем ничему по умолчанию.**
 └──────────────┘       └──────────────┘
 ```
 
-### 5 Pillars of Zero Trust (Microsoft/NIST)
+### 5 Pillars of Zero Trust (CISA / NIST SP 800-207)
 
 | Pillar | Что защищаем | Как |
 |--------|-------------|-----|
 | **Identity** | Пользователи, сервисы | MFA, SSO, conditional access |
 | **Devices** | Endpoints | MDM, compliance checks |
-| **Network** | Трафик | Microsegmentation, encryption |
-| **Applications** | Workloads | API security, least privilege |
+| **Networks** | Трафик | Microsegmentation, encryption |
+| **Applications/Workloads** | Сервисы | API security, least privilege |
 | **Data** | Информация | Classification, DLP, encryption |
 
 ### Ключевые компоненты
 
 **1. Identity-based access:**
-```yaml
+```rego
 # Пример политики (OPA/Rego стиль)
 allow {
     input.user.mfa_verified == true
@@ -1078,104 +626,9 @@ allow {
 - Session timeout + re-authentication
 - Behavioral analytics
 
-### С чего начать
+### Mutual TLS (mTLS) — транспорт Zero Trust
 
-1. **Identity** — внедрить SSO + MFA
-2. **Inventory** — знать все устройства и сервисы
-3. **Microsegmentation** — начать с критичных систем
-4. **Monitoring** — логировать все access attempts
-
----
-
-## DNS Security
-
-### Угрозы DNS
-
-| Атака | Описание | Последствия |
-|-------|----------|-------------|
-| **DNS Spoofing/Cache Poisoning** | Подмена DNS-ответов | Редирект на вредоносные сайты |
-| **DNS Amplification** | Использование DNS для DDoS | Усиление атаки в 50x |
-| **DNS Tunneling** | Передача данных через DNS | Bypass firewall, exfiltration |
-| **DNS Hijacking** | Перехват DNS-запросов | MITM, credential theft |
-
-### DNSSEC
-
-**DNSSEC** добавляет криптографические подписи к DNS-записям:
-
-```
-Без DNSSEC:
-Resolver → DNS → Ответ (можно подменить!)
-
-С DNSSEC:
-Resolver → DNS → Ответ + Подпись
-                  ↓
-         Проверка подписи через chain of trust
-```
-
-**Ограничение:** DNSSEC НЕ шифрует трафик, только подтверждает подлинность.
-
-### DNS over HTTPS (DoH) vs DNS over TLS (DoT)
-
-| Протокол | Порт | Особенности |
-|----------|------|-------------|
-| **Обычный DNS** | 53/UDP | Открытый текст, виден ISP |
-| **DoT** | 853/TCP | Шифрование TLS, можно заблокировать |
-| **DoH** | 443/TCP | Неотличим от HTTPS-трафика |
-
-**DoH конфигурация в Linux:**
-```bash
-# Установка systemd-resolved с DoH
-# /etc/systemd/resolved.conf
-[Resolve]
-DNS=1.1.1.1#cloudflare-dns.com
-DNSOverTLS=yes
-```
-
-### Enterprise-рекомендации (NSA)
-
-> Используйте **внутренний DoH resolver** вместо внешних.
-> Блокируйте known external DoH resolvers.
-
-**Причина:** DoH к внешнему резолверу делает невозможным DNS-filtering и аудит.
-
----
-
-## TLS Security
-
-### TLS 1.3 vs TLS 1.2
-
-| Аспект | TLS 1.2 | TLS 1.3 |
-|--------|---------|---------|
-| Handshake | 2 RTT | 1 RTT (0-RTT возможен) |
-| Cipher suites | Много (включая слабые) | Только сильные |
-| Forward Secrecy | Опционально | Обязательно |
-| RSA key exchange | Поддерживается | Удалён |
-
-### Certificate Pinning
-
-**Проблема:** Скомпрометированный CA может выпустить поддельный сертификат.
-
-**Решение:** Приложение "знает" какой сертификат ожидать.
-
-```kotlin
-// Android: Certificate Pinning с OkHttp
-val certificatePinner = CertificatePinner.Builder()
-    .add("api.example.com", "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
-    .build()
-
-val client = OkHttpClient.Builder()
-    .certificatePinner(certificatePinner)
-    .build()
-```
-
-**Важно:** Pinning требует ротации сертификатов — планируйте заранее!
-
-> **HPKP deprecated** в пользу Certificate Transparency (CT).
-
-### Mutual TLS (mTLS)
-
-Стандартный TLS: клиент проверяет сервер.
-**mTLS:** обе стороны проверяют друг друга.
+Стандартный TLS: клиент проверяет сервер. **mTLS:** обе стороны проверяют друг друга.
 
 ```
 Client                           Server
@@ -1187,26 +640,18 @@ Client                           Server
 ```
 
 **Когда использовать:**
-- Microservices (service mesh)
+- Microservices (service mesh — Istio, Linkerd)
 - API между организациями
 - Zero Trust сети
 
-### Best Practices
+Главная сложность mTLS — не сам протокол, а жизненный цикл сертификатов: их нужно выдавать каждому поду, ротировать без даунтайма и отзывать при компрометации. Именно это и берёт на себя service mesh.
 
-```nginx
-# Nginx: Secure TLS configuration
-ssl_protocols TLSv1.2 TLSv1.3;
-ssl_prefer_server_ciphers off;
-ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;
+### С чего начать
 
-# HSTS
-add_header Strict-Transport-Security "max-age=63072000; includeSubDomains; preload" always;
-
-# OCSP Stapling
-ssl_stapling on;
-ssl_stapling_verify on;
-resolver 1.1.1.1 8.8.8.8 valid=300s;
-```
+1. **Identity** — внедрить SSO + MFA
+2. **Inventory** — знать все устройства и сервисы
+3. **Microsegmentation** — начать с критичных систем
+4. **Monitoring** — логировать все access attempts
 
 ---
 
@@ -1214,7 +659,7 @@ resolver 1.1.1.1 8.8.8.8 valid=300s;
 
 ### Зачем разработчику понимать firewall
 
-**Firewall — не только для sysadmin.** Если ваше приложение не работает в production, первый вопрос: "порт открыт?". Если вы деплоите в cloud, вы настраиваете Security Groups. Если у вас Docker или Kubernetes — там свои network policies.
+**Firewall — не только для sysadmin.** Если ваше приложение не работает в production, первый вопрос: «порт открыт?». Если вы деплоите в cloud, вы настраиваете Security Groups. Если у вас Docker или Kubernetes — там свои network policies.
 
 **Типичные проблемы, которые решает firewall:**
 - **Уменьшение attack surface:** Нет открытого порта — нет атаки
@@ -1292,82 +737,7 @@ table inet filter {
 tcp dport 22 ct state new limit rate 3/minute accept
 ```
 
----
-
-## Web Application Security
-
-### OWASP Top 10 (2024)
-
-| # | Уязвимость | Описание |
-|---|------------|----------|
-| 1 | **Broken Access Control** | Несанкционированный доступ |
-| 2 | **Cryptographic Failures** | Слабое шифрование |
-| 3 | **Injection** | SQL, OS, LDAP injection |
-| 4 | **Insecure Design** | Архитектурные проблемы |
-| 5 | **Security Misconfiguration** | Дефолтные пароли, открытые endpoints |
-| 6 | **Vulnerable Components** | Устаревшие зависимости |
-| 7 | **Auth Failures** | Слабая аутентификация |
-| 8 | **Software/Data Integrity** | Нет верификации обновлений |
-| 9 | **Security Logging Failures** | Недостаточное логирование |
-| 10 | **SSRF** | Серверные запросы к внутренним ресурсам |
-
-### SQL Injection
-
-**Уязвимый код:**
-```python
-# НИКОГДА так не делай!
-query = f"SELECT * FROM users WHERE id = {user_input}"
-cursor.execute(query)
-```
-
-**Безопасный код (Parameterized Queries):**
-```python
-# Правильно: параметры отделены от SQL
-cursor.execute("SELECT * FROM users WHERE id = ?", (user_input,))
-```
-
-### Cross-Site Scripting (XSS)
-
-**Три типа:**
-- **Reflected:** Payload в URL, отражается в ответе
-- **Stored:** Payload сохраняется в БД
-- **DOM-based:** Payload обрабатывается в клиентском JS
-
-**Защита:**
-```html
-<!-- Content Security Policy -->
-<meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'">
-```
-
-```python
-# Экранирование вывода
-from markupsafe import escape
-safe_output = escape(user_input)
-```
-
-### Cross-Site Request Forgery (CSRF)
-
-**Атака:** Жертва заходит на вредоносный сайт → сайт делает запрос к банку от её имени.
-
-**Защита — CSRF Token:**
-```html
-<form method="POST">
-    <input type="hidden" name="csrf_token" value="random_unique_token">
-    ...
-</form>
-```
-
-```python
-# Проверка на сервере
-if request.form['csrf_token'] != session['csrf_token']:
-    abort(403)
-```
-
-**SameSite Cookies:**
-```
-Set-Cookie: session=abc123; SameSite=Strict; Secure; HttpOnly
-```
+**Страховка от самоблокировки.** Правило, закрывающее собственный SSH, — классика жанра. Перед применением ставьте отложенный откат (`echo 'nft -f /etc/nftables.conf.bak' | at now + 5 minutes`), держите out-of-band доступ (облачная консоль, serial) и храните ruleset в системе контроля версий.
 
 ---
 
@@ -1379,7 +749,7 @@ Set-Cookie: session=abc123; SameSite=Strict; Secure; HttpOnly
 - **Snort** — open-source IDS/IPS
 - **Suricata** — современная альтернатива Snort
 - **fail2ban** — блокировка по логам
-- **PortSentry** — reactive blocking
+- **CrowdSec** — коллаборативная репутация IP
 
 **fail2ban для SSH:**
 ```ini
@@ -1412,129 +782,48 @@ bantime = 3600
 | `-D` | Decoys (ложные IP) | Анализ паттернов |
 | `--data-length` | Добавляет случайные данные | Signature-based detection |
 
-**Вывод:** Нельзя полагаться только на IDS — нужна defense in depth.
+**Вывод:** нельзя полагаться только на IDS — нужна defense in depth.
 
 ---
 
-## Подводные камни
+## Чек-лист сетевой безопасности
 
-### 1. Security by obscurity
+### Периметр и трафик
+- [ ] Firewall с default deny (входящий **и** исходящий)
+- [ ] Network segmentation, БД недоступна из интернета
+- [ ] Только TLS 1.2+ на всех слушающих сокетах
+- [ ] DDoS protection: CDN/anycast + rate limiting + таймауты на заголовки
+- [ ] Egress-фильтрация и IMDSv2 против SSRF
 
-**Ошибка:** Надежда, что атакующий не найдёт скрытый endpoint.
+### Внутренняя сеть
+- [ ] mTLS или токены между сервисами — никакого «доверия по IP»
+- [ ] Пароли на Redis/MongoDB/Elasticsearch
+- [ ] Network policies в Kubernetes (default deny между namespace)
+- [ ] Разделённые ключи по сервисам (blast radius)
 
-```
-/admin-panel-secret-xyz123  ← Легко находится сканерами
-```
-
-**Правильно:** Защита должна работать, даже если атакующий знает всё.
-
-### 2. Доверие внутренней сети
-
-**Ошибка:** "Это внутренний сервис, зачем ему аутентификация?"
-
-**Реальность:** Lateral movement после первого взлома.
-
-**Правильно:** Zero Trust — verify everywhere.
-
-### 3. Устаревшие TLS-версии
-
-**Ошибка:** Поддержка TLS 1.0/1.1 "для совместимости".
-
-```nginx
-# Плохо!
-ssl_protocols TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;
-```
-
-**Правильно:** Только TLS 1.2+ с современными cipher suites.
-
-### 4. Хранение секретов в коде
-
-**Ошибка:**
-```python
-API_KEY = "sk-prod-123abc..."  # Утекает в git
-```
-
-**Правильно:**
-- Environment variables
-- Secrets manager (Vault, AWS Secrets Manager)
-- `.env` в `.gitignore`
-
-### 5. Логирование sensitive data
-
-**Ошибка:**
-```python
-logger.info(f"User login: {username}, password: {password}")
-```
-
-**Правильно:** Никогда не логируй пароли, токены, PII.
-
-### 6. Игнорирование security headers
-
-**Ошибка:** Приложение без security headers.
-
-**Правильно:**
-```nginx
-add_header X-Frame-Options "DENY";
-add_header X-Content-Type-Options "nosniff";
-add_header X-XSS-Protection "1; mode=block";
-add_header Referrer-Policy "strict-origin-when-cross-origin";
-```
-
-### 7. Отключение проверки сертификатов
-
-**Ошибка:**
-```python
-requests.get(url, verify=False)  # НИКОГДА в production!
-```
-
-**Правильно:** Исправь сертификат, а не отключай проверку.
-
----
-
-## Чек-лист безопасности
-
-### Сеть
-- [ ] Firewall с default deny
-- [ ] Network segmentation
-- [ ] Encrypted protocols (TLS 1.2+)
-- [ ] DDoS protection (CDN, rate limiting)
-
-### Аутентификация
-- [ ] MFA для всех пользователей
-- [ ] Strong password policy
-- [ ] Session management (timeouts, secure cookies)
-- [ ] Principle of Least Privilege
-
-### Приложение
-- [ ] Input validation (whitelist)
-- [ ] Parameterized queries (no SQL injection)
-- [ ] CSP headers (XSS protection)
-- [ ] CSRF tokens
-- [ ] Security headers (HSTS, X-Frame-Options)
-
-### Мониторинг
-- [ ] Centralized logging (no sensitive data!)
-- [ ] IDS/IPS
-- [ ] Alerting on anomalies
-- [ ] Regular security audits
-
-### DevSecOps
-- [ ] Dependency scanning
-- [ ] SAST/DAST в CI/CD
-- [ ] Secrets management (no hardcoded secrets)
-- [ ] Container image scanning
+### Наблюдаемость
+- [ ] IDS/IPS или хотя бы fail2ban на SSH
+- [ ] Логи заблокированного трафика
+- [ ] Алерты на аномалии внутреннего трафика
+- [ ] Ruleset firewall в version control + план отката
 
 ---
 
 ## Связь с другими темами
 
-[[network-dns-tls]] — DNS и TLS являются первой линией сетевой безопасности. DNS-атаки (DNS spoofing, DNS hijacking) подрывают целостность маршрутизации, а TLS/HTTPS защищает конфиденциальность данных в транзите. Этот материал объясняет «зачем» защищать DNS и TLS, а материал по DNS/TLS — «как» работают DNSSEC, DoH/DoT и certificate chains. Рекомендуется изучать параллельно.
+[[security-fundamentals]] — общая дисциплина ИБ: CIA Triad, Керкгоффс, Defense in Depth, least privilege, типы контролей, риск-менеджмент, compliance. Этот материал — её сетевая проекция: те же принципы, приложенные к каналу и периметру.
 
-[[network-cloud-modern]] — облачная инфраструктура (VPC, Security Groups, WAF) является реализацией принципов сетевой безопасности в облачной среде. Zero Trust Architecture, описанная в этом материале, реализуется через Service Mesh (Istio mTLS), Network Policies в Kubernetes и microsegmentation в VPC. Понимание фундаментальных принципов безопасности необходимо перед настройкой облачной инфраструктуры.
+[[network-dns-tls]] — DNS и TLS являются первой линией сетевой безопасности. DNS-атаки (spoofing, hijacking) подрывают целостность маршрутизации, TLS защищает конфиденциальность в транзите. Здесь — «зачем» и «на каком уровне защищать», там — «как работают DNSSEC, DoH/DoT и certificate chains».
 
-[[authentication-authorization]] — аутентификация и авторизация дополняют сетевую безопасность на прикладном уровне. TLS обеспечивает confidentiality канала, но OAuth/JWT обеспечивают identity — кто именно стучится в дверь. Материалы работают вместе: сетевая безопасность защищает канал, а auth — контролирует доступ.
+[[security-https-tls]] — прикладная настройка HTTPS: nginx, security headers, HSTS, certificate pinning.
 
-[[network-docker-deep-dive]] — безопасность контейнерных сетей строится на принципах, описанных здесь: network isolation (namespaces), firewall rules (iptables/nftables), least privilege (только нужные порты). Понимание сетевой безопасности на фундаментальном уровне критически важно для правильной настройки Docker networking.
+[[web-security-owasp]] — уязвимости уровня приложения (SQLi, XSS, CSRF, broken access control), которые firewall принципиально не видит.
+
+[[network-cloud-modern]] — VPC, Security Groups, WAF: реализация всего перечисленного в облаке.
+
+[[authentication-authorization]] — TLS обеспечивает confidentiality канала, а OAuth/JWT — identity: кто именно стучится в дверь.
+
+[[network-docker-deep-dive]] — контейнерные сети строятся на тех же примитивах: namespaces, nftables, минимум открытых портов.
 
 ---
 
@@ -1542,24 +831,22 @@ requests.get(url, verify=False)  # НИКОГДА в production!
 
 ### Теоретические основы
 
-- **Kerckhoffs, A. (1883). "La cryptographie militaire." Journal des sciences militaires.** — Принцип Керкгоффса: безопасность системы не должна зависеть от секретности алгоритма
-- **Shannon, C. (1949). "Communication Theory of Secrecy Systems." Bell System Technical Journal.** — Формальное определение совершенной секретности, доказательство OTP
-- **Saltzer, J. & Schroeder, M. (1975). "The Protection of Information in Computer Systems." Proceedings of the IEEE.** — 8 принципов защиты (Least Privilege, Defense in Depth и др.)
-- **Dolev, D. & Yao, A. (1983). "On the Security of Public Key Protocols." IEEE Transactions on Information Theory.** — Формальная модель угроз для анализа криптографических протоколов
+- **Dolev, D. & Yao, A. (1983). "On the Security of Public Key Protocols." IEEE Transactions on Information Theory.** — формальная модель угроз для анализа сетевых протоколов.
 
 ### Стандарты и практические руководства
 
 | # | Источник | Тип | Ключевой вклад |
 |---|----------|-----|----------------|
-| 1 | [NIST SP 800-207 Zero Trust](https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-207.pdf) | Standard | ZTA framework |
-| 2 | [OWASP Top 10](https://owasp.org/www-project-top-ten/) | Standard | Web security risks |
-| 3 | [PortSwigger Web Security](https://portswigger.net/web-security) | Academy | XSS, CSRF, SQLi |
+| 1 | [NIST SP 800-207 Zero Trust Architecture](https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-207.pdf) | Standard | ZTA framework, компоненты и модели развёртывания |
+| 2 | [CISA Zero Trust Maturity Model](https://www.cisa.gov/zero-trust-maturity-model) | Framework | 5 pillars и уровни зрелости |
+| 3 | [nftables Wiki](https://wiki.nftables.org/) | Docs | Синтаксис, sets/maps, миграция с iptables |
+| 4 | [Cloudflare Learning: DDoS](https://www.cloudflare.com/learning/ddos/what-is-a-ddos-attack/) | Reference | Классификация атак и методов митигации |
 
 ### Книги
 
-- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — Академический фундамент: шифрование, подписи, PKI, firewall, IDS
-- **Tanenbaum A., Wetherall D. (2011). Computer Networks, 5th Edition.** — Security на каждом уровне OSI
-- **Comer D. (2015). Internetworking with TCP/IP, Volume 1, 6th Edition.** — Firewall, NAT, VPN на уровне IP-стека
+- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — академический фундамент: шифрование, подписи, PKI, firewall, IDS
+- **Tanenbaum A., Wetherall D. (2011). Computer Networks, 5th Edition.** — security на каждом уровне OSI
+- **Comer D. (2015). Internetworking with TCP/IP, Volume 1, 6th Edition.** — firewall, NAT, VPN на уровне IP-стека
 
 ---
 
@@ -1568,34 +855,33 @@ requests.get(url, verify=False)  # НИКОГДА в production!
 > [!question]- Разработчик добавил в код `requests.get(url, verify=False)` чтобы "быстро починить" ошибку с TLS-сертификатом. Почему это опасно и каков правильный подход?
 > `verify=False` отключает проверку TLS-сертификата, что делает соединение уязвимым для Man-in-the-Middle атаки: атакующий может перехватить трафик, подставить свой сертификат, и клиент не заметит разницу. Все данные (включая пароли, токены, персональные данные) передаются "в открытую" для посредника. Правильный подход: 1) Диагностировать ошибку: `openssl s_client -connect host:443 -showcerts`. 2) Если incomplete chain — попросить admin добавить intermediate cert. 3) Если self-signed (dev) — добавить CA cert в trust store: `requests.get(url, verify='/path/to/ca-cert.pem')`. 4) Никогда не отключать verify в production.
 
-> [!question]- Компания использует подход "все в одной сети доверия" — все сервисы общаются без аутентификации во внутренней сети. Какие риски это несет и какой подход рекомендуется?
+> [!question]- Компания использует подход "все в одной сети доверия" — все сервисы общаются без аутентификации во внутренней сети. Какие риски это несёт и какой подход рекомендуется?
 > Риски: 1) Lateral movement — если атакующий скомпрометирует один сервис, он получает доступ ко всем остальным без препятствий. 2) Insider threat — недобросовестный сотрудник имеет доступ ко всему. 3) Blast radius — компрометация одного компонента = компрометация всей системы. Рекомендуемый подход — Zero Trust: 1) Каждый сервис аутентифицирует каждый запрос (mTLS, JWT). 2) Network segmentation (VPC, Network Policies). 3) Principle of Least Privilege — доступ только к необходимым ресурсам. 4) Мониторинг внутреннего трафика.
 
 > [!question]- На сервере настроен firewall с policy DROP, открыты порты 22, 80, 443. Администратор случайно заблокировал порт 22 при обновлении правил. Как предотвратить такую ситуацию?
-> 1) Перед применением правил всегда создавать cron-задачу для отката: `at now + 5 minutes` с командой восстановления предыдущих правил. 2) Использовать nftables с атомарными обновлениями — все правила применяются одной транзакцией или не применяются вовсе. 3) Тестировать правила через `iptables-apply` (применяет на 10 секунд, откатывает если нет подтверждения). 4) Иметь out-of-band доступ (IPMI, serial console, облачная консоль). 5) Использовать IaC (Infrastructure as Code) для firewall rules с version control.
+> 1) Перед применением правил создавать отложенный откат: `at now + 5 minutes` с командой восстановления предыдущего ruleset. 2) Использовать nftables с атомарными обновлениями — все правила применяются одной транзакцией или не применяются вовсе. 3) Тестировать через механизм с автооткатом по таймауту (`iptables-apply` и аналоги). 4) Иметь out-of-band доступ (IPMI, serial console, облачная консоль). 5) Хранить firewall rules как IaC под version control.
 
 > [!question]- Чем отличается DDoS на уровне L3/L4 от DDoS на уровне L7? Какие инструменты защиты применяются для каждого?
-> L3/L4 DDoS (volumetric): SYN flood, UDP flood, ICMP flood — цель перегрузить пропускную способность или исчерпать ресурсы (SYN table). Защита: upstream filtering (ISP/CDN), SYN cookies, rate limiting, blackhole routing, anycast. L7 DDoS (application): HTTP flood, slowloris, API abuse — цель перегрузить application logic при относительно малом трафике. Защита: WAF (Web Application Firewall), rate limiting по IP/session, CAPTCHA, geographic filtering, challenge-response. L7 атаки сложнее обнаружить, потому что каждый запрос выглядит легитимным.
+> L3/L4 DDoS (volumetric/protocol): SYN flood, UDP flood, ICMP flood — цель перегрузить пропускную способность или исчерпать ресурсы (SYN table). Защита: upstream filtering (ISP/CDN), SYN cookies, rate limiting, blackhole routing, anycast. L7 DDoS (application): HTTP flood, Slowloris, API abuse — цель перегрузить application logic при относительно малом трафике. Защита: WAF, rate limiting по IP/session, таймауты на чтение заголовков, CAPTCHA, challenge-response. L7 атаки сложнее обнаружить, потому что каждый запрос выглядит легитимным.
+
+> [!question]- Приложение в AWS уязвимо к SSRF. Атакующий уже умеет заставить сервер делать произвольные HTTP-запросы. Какие сетевые меры ограничат ущерб?
+> Сетевой уровень отвечает за то, *куда* сервер вообще может дотянуться. Меры: 1) egress-фильтрация — исходящий трафик по умолчанию deny, разрешены только известные хосты; 2) блокировка `169.254.169.254` на уровне сети/пода; 3) IMDSv2, требующий PUT-запрос за токеном — простой GET из SSRF уже не сработает; 4) сегментация, при которой из веб-слоя не видны Redis/БД/админ-интерфейсы; 5) роли с минимальными правами, чтобы утёкшие credentials давали мало. Ни одна из мер не чинит сам баг в коде — она ограничивает blast radius.
 
 ---
 
 ## Ключевые карточки
 
-CIA Triad
+Модель угроз Долева-Яо
 ?
-Три столпа информационной безопасности: Confidentiality (секретность — данные видят только авторизованные), Integrity (целостность — данные не изменены), Availability (доступность — система работает когда нужно). Каждое решение по безопасности балансирует между ними.
+Атакующий полностью контролирует канал: может перехватывать, изменять, удалять и создавать сообщения, но не может сломать криптографию без ключа. Все сетевые протоколы безопасности (TLS, SSH, OAuth) проектируются исходя из этого допущения.
 
 Zero Trust
 ?
-Принцип "никому не доверяй, всегда проверяй". Каждый запрос аутентифицируется и авторизуется, независимо от источника (внутренняя сеть или внешняя). Реализация: mTLS, microsegmentation, least privilege, continuous verification.
-
-Defense in Depth
-?
-Многослойная защита: firewall, network segmentation, TLS, authentication, authorization, input validation, monitoring. Если один слой пробит, следующий останавливает атаку. Аналогия: средневековый замок — ров, стена, башни, внутренняя крепость.
+Принцип "никому не доверяй, всегда проверяй". Каждый запрос аутентифицируется и авторизуется независимо от источника (внутренняя сеть или внешняя). Реализация: mTLS, микросегментация, least privilege, continuous verification. Стандарт — NIST SP 800-207.
 
 mTLS (Mutual TLS)
 ?
-Двусторонняя TLS-аутентификация: не только клиент проверяет сервер, но и сервер проверяет клиент. Используется в service mesh (Istio), API между организациями, Zero Trust архитектурах. Каждый сервис имеет свой сертификат.
+Двусторонняя TLS-аутентификация: не только клиент проверяет сервер, но и сервер проверяет клиента. Используется в service mesh (Istio), API между организациями, Zero Trust архитектурах. Основная сложность — не протокол, а жизненный цикл сертификатов: выдача, ротация, отзыв.
 
 nftables vs iptables
 ?
@@ -1603,11 +889,15 @@ nftables — современная замена iptables в Linux. Преиму
 
 DDoS защита
 ?
-L3/L4: upstream filtering, SYN cookies, rate limiting, anycast. L7: WAF, rate limiting по session, CAPTCHA, challenge-response. Комбинация CDN (Cloudflare, AWS Shield) + application-level protection. Невозможно защититься только одним методом.
+L3/L4: upstream filtering, SYN cookies, rate limiting, anycast. L7: WAF, rate limiting по session, таймауты на заголовки (против Slowloris), CAPTCHA. Комбинация CDN (Cloudflare, AWS Shield) + application-level protection. Одним методом не закрывается.
 
-OWASP Top 10
+Blast radius
 ?
-Десять самых критичных уязвимостей веб-приложений. Топ-3: Broken Access Control, Cryptographic Failures, Injection. Защита: input validation, parameterized queries, CSP headers, CSRF tokens, dependency scanning, security headers.
+Объём системы, затронутый компрометацией одного компонента. Уменьшается разделением ключей по сервисам, микросегментацией сети и минимальными правами. Вопрос-проверка: «если взломают ЭТО — что ещё окажется доступно?»
+
+SSRF и сетевые меры
+?
+Атакующий заставляет ваш сервер обращаться к внутренним ресурсам (metadata API, Redis, БД). Сетевые меры: egress deny-by-default, блокировка 169.254.169.254, IMDSv2, сегментация. Они не чинят баг, но ограничивают ущерб.
 
 ---
 
@@ -1615,13 +905,11 @@ OWASP Top 10
 
 | Направление | Куда | Зачем |
 |-------------|------|-------|
-| DNS и TLS подробнее | [[network-dns-tls]] | DNSSEC, DoH/DoT, certificate chains |
+| Общая база ИБ | [[security-fundamentals]] | CIA, defense in depth, least privilege, риски, compliance |
+| DNS и TLS подробнее | [[network-dns-tls]] | DNSSEC, DoH/DoT, certificate chains, 0-RTT |
+| Настройка HTTPS | [[security-https-tls]] | nginx, HSTS, security headers, certificate pinning |
 | Облачная безопасность | [[network-cloud-modern]] | VPC, Security Groups, WAF |
 | Аутентификация | [[authentication-authorization]] | OAuth, JWT, session management |
 | Docker security | [[network-docker-deep-dive]] | Контейнерная изоляция сети |
 | Мониторинг атак | [[network-observability]] | IDS логи, аномалии в трафике |
 | Обзор раздела | [[networking-overview]] | Карта всех материалов по сетям |
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции: 5 аналогий (CIA Triad-три столпа, Defense in Depth-средневековый замок, Zero Trust-аэропорт, DDoS-толпа у входа, Firewall-охранник с чек-листом), 6 типичных ошибок безопасности с диагностикой (security by obscurity, доверие внутренней сети, хранение секретов в коде, логирование sensitive data, отключение verify, устаревший TLS), 5 ментальных моделей (threat modeling STRIDE, принцип минимальных привилегий, security onion, blast radius, assume breach)*
