@@ -111,7 +111,7 @@ DATA SCIENCE          ML ENGINEERING          AI ENGINEERING
 | Как защитить AI систему? | [[ai-security-safety]] |
 | Как дообучить модель? | [[ai-fine-tuning-guide]] |
 | Как интегрировать API? | [[ai-api-integration]] |
-| Какие модели выбрать? | [[models-landscape-2025]] |
+| Какие модели выбрать? | [[models-landscape]] |
 | Как оптимизировать стоимость? | [[ai-cost-optimization]] |
 | Как мониторить AI систему? | [[ai-observability-monitoring]] |
 
@@ -178,7 +178,7 @@ DATA SCIENCE          ML ENGINEERING          AI ENGINEERING
 | Статья | Описание | Уровень |
 |--------|----------|---------|
 | [[llm-fundamentals]] | Как работают LLM, токенизация, context window | L1 |
-| [[models-landscape-2025]] | Обзор моделей: GPT-4, Claude, Gemini, открытые | L1 |
+| [[models-landscape]] | Обзор моделей: GPT-4, Claude, Gemini, открытые | L1 |
 | [[prompt-engineering-masterclass]] | Техники промптинга: few-shot, CoT, ReAct | L2 |
 | [[ai-api-integration]] | Интеграция OpenAI, Anthropic, Google AI APIs | L1 |
 

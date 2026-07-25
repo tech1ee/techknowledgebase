@@ -67,7 +67,7 @@ PRE-TRAINING → FINE-TUNING → RAG → PROMPT ENGINEERING
 - **Russell & Norvig (2020)** — AI: A Modern Approach, системный взгляд на AI
 - **Jurafsky & Martin (2023)** — Speech and Language Processing, основа NLP
 
-**Связи:** [[llm-fundamentals]] (как работают LLM), [[ai-engineering-intro]] (введение в AI Engineering), [[models-landscape-2025]] (обзор моделей)
+**Связи:** [[llm-fundamentals]] (как работают LLM), [[ai-engineering-intro]] (введение в AI Engineering), [[models-landscape]] (обзор моделей)
 
 ---
 
@@ -465,7 +465,7 @@ Reasoning models (o1, o3, DeepSeek R1), Multimodal AI (vision + audio + text), A
 |-------------|------|-------|
 | Следующий шаг | [[ai-engineering-intro]] | Детальное введение в AI Engineering |
 | Углубиться | [[llm-fundamentals]] | Фундаментальное устройство LLM |
-| Углубиться | [[models-landscape-2025]] | Обзор моделей и провайдеров 2025 |
+| Углубиться | [[models-landscape]] | Обзор моделей и провайдеров 2025 |
 | Смежная тема | [[rag-and-prompt-engineering]] | Промпты и RAG — основные навыки |
 | Смежная тема | [[ai-agents-autonomous-systems]] | AI-агенты и автономные системы |
 | Обзор | [[ai-engineering-moc]] | Вернуться к карте AI/ML раздела |

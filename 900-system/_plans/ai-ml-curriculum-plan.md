@@ -83,7 +83,7 @@ AI ENGINEERING CURRICULUM
 │   └── tutorial-multimodal.md (NEW)       ← Multimodal
 │
 ├── СПРАВОЧНИКИ: Reference (справочные)
-│   ├── models-landscape-2025.md           ← Ландшафт моделей
+│   ├── models-landscape.md           ← Ландшафт моделей
 │   ├── ai-tools-ecosystem-2025.md         ← Экосистема
 │   ├── agent-frameworks-comparison.md     ← Сравнение фреймворков
 │   ├── reasoning-models-guide.md          ← Reasoning модели

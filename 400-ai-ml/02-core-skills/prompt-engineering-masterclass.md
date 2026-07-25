@@ -22,7 +22,7 @@ tags:
   - level/intermediate
 related:
   - "[[llm-fundamentals]]"
-  - "[[models-landscape-2025]]"
+  - "[[models-landscape]]"
   - "[[ai-agents-advanced]]"
   - "[[structured-outputs-tools]]"
 sources_verified: true
@@ -1846,7 +1846,7 @@ Prompt engineering -- это не магия. Это понимание того
 ## Связи
 
 - [[llm-fundamentals]] -- как работают LLM
-- [[models-landscape-2025]] -- выбор модели под задачу
+- [[models-landscape]] -- выбор модели под задачу
 - [[structured-outputs-tools]] -- JSON mode и function calling
 - [[ai-agents-advanced]] -- промпты для агентов
 - [[rag-advanced-techniques]] -- промпты для RAG

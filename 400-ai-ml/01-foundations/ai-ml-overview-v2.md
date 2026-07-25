@@ -148,7 +148,7 @@ AI Engineering как дисциплина отличается от смежн�
 | **Начать с нуля** | Level 1 → Level 2 |
 | **Построить RAG** | [[rag-advanced-techniques]], [[tutorial-rag-chatbot]] |
 | **Создать агента** | [[ai-agents-advanced]], [[tutorial-ai-agent]] |
-| **Выбрать модель** | [[models-landscape-2025]], [[reasoning-models-guide]] |
+| **Выбрать модель** | [[models-landscape]], [[reasoning-models-guide]] |
 | **Оптимизировать costs** | [[ai-cost-optimization]] |
 | **Деплой в production** | [[ai-devops-deployment]], [[llm-inference-optimization]] |
 | **Mobile/On-Device AI** | [[mobile-ai-ml-guide]], [[local-llms-self-hosting]] |
@@ -166,7 +166,7 @@ AI Engineering как дисциплина отличается от смежн�
 │      Архитектура Transformer, токенизация, attention            │
 │      ⏱ 2-3 часа                                                 │
 ├─────────────────────────────────────────────────────────────────┤
-│  1.2 [[models-landscape-2025]]                                  │
+│  1.2 [[models-landscape]]                                  │
 │      Обзор GPT-4o, Claude, Gemini, Llama, DeepSeek              │
 │      Сравнение, выбор модели под задачу                         │
 │      ⏱ 2 часа                                                   │
@@ -390,7 +390,7 @@ AI Engineering как дисциплина отличается от смежн�
 
 ### Path 4: ML Ops / Platform
 ```
-1. [[models-landscape-2025]]
+1. [[models-landscape]]
 2. [[llm-inference-optimization]]
 3. [[local-llms-self-hosting]]
 4. [[mobile-ai-ml-guide]]
@@ -452,7 +452,7 @@ AI Engineering как дисциплина отличается от смежн�
 | ai-engineer-tech-stack.md | [[ai-tools-ecosystem-2025]] |
 | rag-and-prompt-engineering.md | [[rag-advanced-techniques]] + [[prompt-engineering-masterclass]] |
 | ai-agents-autonomous-systems.md | [[ai-agents-advanced]] |
-| ai-fine-tuning-adaptation.md | Частично в [[models-landscape-2025]] |
+| ai-fine-tuning-adaptation.md | Частично в [[models-landscape]] |
 | ai-evaluation-metrics.md | [[ai-observability-monitoring]] |
 | ai-production-systems.md | [[ai-devops-deployment]] |
 
@@ -542,7 +542,7 @@ Prompt caching -- повторное использование уже обра�
 | Направление | Куда | Зачем |
 |-------------|------|-------|
 | Следующий шаг | [[llm-fundamentals]] | Понять архитектуру Transformer, токенизацию и attention -- база для всего остального |
-| Модели | [[models-landscape-2025]] | Сравнить GPT-4o, Claude, Gemini, DeepSeek и выбрать модель под задачу |
+| Модели | [[models-landscape]] | Сравнить GPT-4o, Claude, Gemini, DeepSeek и выбрать модель под задачу |
 | Практика | [[tutorial-rag-chatbot]] | Построить первый RAG-проект с LangChain + ChromaDB от начала до конца |
 | Агенты | [[ai-agents-advanced]] | Освоить паттерны ReAct, Plan-and-Execute и мультиагентные системы |
 | Смежная область | [[design-patterns-overview]] | Паттерны проектирования -- пригодятся при архитектуре AI-приложений |

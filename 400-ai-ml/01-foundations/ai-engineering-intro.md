@@ -581,7 +581,7 @@ LangChain (rapid prototyping, 50K+ интеграций), LlamaIndex (complex da
 | Направление | Куда | Зачем |
 |-------------|------|-------|
 | Следующий шаг | [[llm-fundamentals]] | Понять как работают LLM изнутри -- фундамент для осознанной работы с API |
-| Углубиться | [[models-landscape-2025]] | Выбор конкретной модели под задачу -- от GPT-4o до DeepSeek R1 |
+| Углубиться | [[models-landscape]] | Выбор конкретной модели под задачу -- от GPT-4o до DeepSeek R1 |
 | Смежная тема | [[api-design]] | REST API паттерны -- база для интеграции с LLM провайдерами |
 | Обзор | [[ai-engineering-moc]] | Вернуться к карте раздела AI Engineering |
 

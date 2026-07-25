@@ -19,7 +19,7 @@ tags:
 ### Понимание AI/ML
 - [[ai-engineering-intro]] — введение в AI-инженерию
 - [[llm-fundamentals]] — основы LLM
-- [[models-landscape-2025]] — ландшафт моделей 2025
+- [[models-landscape]] — ландшафт моделей 2025
 - [[ai-ml-overview-v2]] — обзор AI/ML
 
 ### Ключевые вопросы перед началом

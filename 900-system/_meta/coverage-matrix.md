@@ -403,7 +403,7 @@ tags:
 | Локальные LLM и Self-Hosting - Полное Руководство | — | [[local-llms-self-hosting]] | — | — |
 | Model Context Protocol (MCP) | — | [[mcp-model-context-protocol]] | — | — |
 | Mobile AI/ML: Complete Guide to On-Device Inference ... | — | [[mobile-ai-ml-guide]] | — | — |
-| Ландшафт LLM моделей 2025 | — | [[models-landscape-2025]] | — | — |
+| Ландшафт LLM моделей 2025 | — | [[models-landscape]] | — | — |
 | Multimodal AI: Полное руководство по мультимодальным... | — | [[multimodal-ai-guide]] | — | — |
 | Prompt Engineering Masterclass: От основ до production | — | [[prompt-engineering-masterclass]] | — | — |
 | RAG: Продвинутые техники | — | — | [[rag-advanced-techniques]] | — |

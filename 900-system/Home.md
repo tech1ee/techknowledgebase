@@ -345,7 +345,7 @@ tags:
 
 **Быстрый старт:**
 - [[llm-fundamentals]] — Архитектура Transformer, токенизация
-- [[models-landscape-2025]] — GPT-4o, Claude, Gemini, Llama, DeepSeek
+- [[models-landscape]] — GPT-4o, Claude, Gemini, Llama, DeepSeek
 - [[prompt-engineering-masterclass]] — Zero-shot, Few-shot, CoT, ReAct
 
 **Практические проекты:**
