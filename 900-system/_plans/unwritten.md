@@ -83,7 +83,6 @@ tags:
 | Тема | Спрос | Откуда ссылались |
 |---|---|---|
 | `image-based-lighting-ibl` | 8 | 3d-graphics-math-overview, ar-lighting-estimation, filament-materials-and-pbr и ещё 5 |
-| `compose-basics` | 6 | kmp-android-integration, kmp-desktop-jvm, kmp-web-wasm и ещё 3 |
 | `shadow-mapping-on-mobile` | 6 | homogeneous-coordinates-and-affine, projections-perspective-orthographic, mobile-lighting-tradeoffs и ещё 3 |
 | `functional-reactive-programming` | 3 | ios-state-management, ios-swiftui-vs-uikit, ios-swiftui |
 | `gradle-kotlin-dsl` | 3 | kmp-android-integration, kmp-desktop-jvm, compose-mp-desktop |

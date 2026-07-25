@@ -101,9 +101,19 @@ tags:
 - **Capstone:** [[build-3d-home-planner-from-scratch]]
 
 ### UI: Jetpack Compose
-- [[android-compose]] — декларативный UI: Composable, State, Recomposition
-- [[android-compose-internals]] — внутреннее устройство: Compiler Plugin, Slot Table, три фазы
-- [[android-state-management]] — StateFlow, SharedFlow, Channel и Compose State
+
+Лестница выстроена по возрастанию difficulty — каждая ступень опирается на предыдущую:
+
+| # | Материал | Уровень | О чём |
+|---|---|---|---|
+| 1 | [[android-compose]] | 5 | Composable, State, Recomposition — основы |
+| 2 | [[android-state-management]] | 6 | StateFlow, SharedFlow, Channel и Compose State |
+| 3 | [[android-compose-testing]] | 6 | Дерево семантики, синхронизация, где живёт флейк |
+| 4 | [[android-compose-side-effects]] | 7 | Шесть effect handler'ов и контракты чистоты |
+| 5 | [[android-compose-performance]] | 7 | Стабильность, пропуск, отложенное чтение состояния |
+| 6 | [[android-compose-layout]] | 8 | Свой MeasurePolicy, интринсики, Modifier.Node |
+| 7 | [[android-compose-lazy-layout]] | 8 | SubcomposeLayout, LazyLayout, prefetch |
+| 8 | [[android-compose-internals]] | 9 | Slot Table, Compiler Plugin, три фазы изнутри |
 
 ### Навигация
 - [[android-navigation]] — полный гайд: Fragment, Jetpack Navigation, Compose Navigation
