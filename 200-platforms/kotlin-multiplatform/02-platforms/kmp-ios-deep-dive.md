@@ -1,7 +1,7 @@
 ---
 title: "KMP iOS Deep Dive: Полный гайд по iOS интеграции"
 created: 2026-01-03
-modified: 2026-02-13
+modified: 2026-07-26
 tags:
   - topic/jvm
   - topic/kmp
@@ -168,7 +168,10 @@ Swift не имеет стабильного ABI для FFI. Objective-C — и�
 
 ---
 
-## Статус iOS в KMP (январь 2026)
+## Статус iOS в KMP
+
+Таблица ниже — про статусы, а не про версии: статус живёт годами, номер версии
+протухает за месяцы. Актуальные номера и даты проверки — [[versions]].
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -178,8 +181,8 @@ Swift не имеет стабильного ABI для FFI. Objective-C — и�
 │   Component                    Status        Notes                  │
 │   ─────────────────────────────────────────────────────────         │
 │   Kotlin/Native iOS            ✅ Stable     Tier 1 support         │
-│   Compose Multiplatform iOS    ✅ Stable     Since May 2025 (1.8.0) │
-│   Swift Export                 🧪 Experimental  K 2.2.20+           │
+│   Compose Multiplatform iOS    ✅ Stable     с мая 2025             │
+│   Swift Export                 🧪 Experimental  см. [[versions]]    │
 │   SKIE                         ✅ Stable     Touchlab plugin        │
 │   XCFramework                  ✅ Stable     arm64, x86_64, sim     │
 │   CocoaPods Integration        ✅ Stable     Gradle plugin          │
@@ -1085,4 +1088,4 @@ Kotlin/Native использует ARC-совместимый garbage collector 
 
 ---
 
-*Проверено: 2026-01-09 | Compose Multiplatform 1.8.0, Kotlin 2.1.21, SKIE 0.10.0, Xcode 16*
+*Статус проверен: 2026-07-26. Номера версий тулчейна намеренно не зашиты в прозу — канон в [[versions]].*

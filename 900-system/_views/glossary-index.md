@@ -10,7 +10,7 @@ tags:
 
 # Глоссарий: алфавитный указатель концепций
 
-> 110 ключевых концепций от A до Z. Каждая ссылается на файл с лучшим объяснением.
+> 128 ключевых концепций от A до Z. Каждая ссылается на файл с лучшим объяснением.
 
 ---
 
@@ -46,24 +46,25 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
-| callbackFlow / channelFlow | [[kotlin-flow]] | Kotlin |
-| CAP Theorem | [[distributed-systems-cap-consistency]] | Architecture |
 | Caching | [[caching-strategies]] | Architecture |
+| callbackFlow / channelFlow | [[kotlin-flow]] | Kotlin |
+| Cancellation (корутины) | [[kotlin-coroutines-cancellation]] | JVM/Kotlin |
+| CAP Theorem | [[distributed-systems-cap-consistency]] | Architecture |
 | CI/CD | [[ci-cd-pipelines]] | DevOps |
 | Circuit Breaker | [[architecture-resilience-patterns]] | Architecture |
 | Clean Architecture | [[android-architecture-patterns]] | Android |
 | Code Signing (iOS) | [[ios-code-signing]] | iOS |
 | Combine | [[ios-combine]] | iOS |
 | Compose (Jetpack) | [[android-compose-internals]] | Android |
-| CompositionLocal / LocalDensity | [[android-compose-composition-locals]] | Android |
 | Compose Multiplatform | [[compose-mp-overview]] | KMP |
+| CompositionLocal / LocalDensity | [[android-compose-composition-locals]] | Android |
 | ConcurrentModificationException | [[android-flow-guide]] | Android |
 | Consensus (Paxos/Raft) | [[distributed-systems-consensus]] | Architecture |
 | Content Provider | [[android-content-provider-internals]] | Android |
+| Context parameters | [[kotlin-context-parameters]] | JVM/Kotlin |
+| Copy-on-Write (CoW) | [[swift-value-semantics]] | Swift |
 | Core Data | [[ios-core-data]] | iOS |
 | Coroutines | [[kotlin-coroutines]] | JVM/Kotlin |
-| Cancellation (корутины) | [[kotlin-coroutines-cancellation]] | JVM/Kotlin |
-| Context parameters | [[kotlin-context-parameters]] | JVM/Kotlin |
 | CRDT | [[distributed-systems-quorum-conflicts]] | Architecture |
 
 ## D
@@ -83,6 +84,8 @@ tags:
 | Концепция | Файл | Область |
 |-----------|------|---------|
 | Event-Driven Architecture | [[event-driven-architecture]] | Architecture |
+| Exclusivity (закон исключительного доступа) | [[swift-value-semantics]] | Swift |
+| Existential type (`any P`) | [[swift-type-system]] | Swift |
 | Expect/Actual (KMP) | [[kmp-expect-actual]] | KMP |
 | Explicit API mode | [[kotlin-best-practices]] | Kotlin |
 
@@ -93,6 +96,7 @@ tags:
 | FFI (Foreign Function Interface) | [[ffi-foreign-function-interface]] | CS Foundations |
 | Flow (Kotlin) | [[kotlin-flow]] | JVM/Kotlin |
 | Fragment Lifecycle | [[android-fragment-lifecycle]] | Android |
+| Frozen / library evolution | [[swift-api-design]] | Swift |
 
 ## G
 
@@ -116,6 +120,7 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Indirect enum | [[swift-enums-pattern-matching]] | Swift |
 | Intent | [[android-intent-internals]] | Android |
 
 ## J
@@ -131,6 +136,7 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Key Path | [[swift-functional]] | Swift |
 | KMP (Kotlin Multiplatform) | [[kmp-getting-started]] | KMP |
 | Koin | [[android-koin-deep-dive]] | Android |
 | Kotlin Coroutines | [[kotlin-coroutines]] | JVM/Kotlin |
@@ -147,10 +153,11 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Macro (Swift) | [[swift-macros]] | Swift |
 | Memory Leaks | [[android-memory-leaks]] | Android |
 | Microservices | [[microservices-vs-monolith]] | Architecture |
-| MVVM | [[android-architecture-patterns]] | Android |
 | MVI | [[android-architecture-patterns]] | Android |
+| MVVM | [[android-architecture-patterns]] | Android |
 
 ## N
 
@@ -158,6 +165,7 @@ tags:
 |-----------|------|---------|
 | Navigation (Android) | [[android-navigation]] | Android |
 | Navigation (iOS) | [[ios-navigation]] | iOS |
+| Noncopyable (`~Copyable`) | [[swift-value-semantics]] | Swift |
 
 ## O
 
@@ -166,6 +174,7 @@ tags:
 | OAuth 2.0 | [[auth-oauth2-oidc]] | Security |
 | Observability | [[observability]] | DevOps |
 | OKR | [[okrs-kpis]] | Leadership |
+| Opaque type (`some P`) | [[swift-type-system]] | Swift |
 | OptionalExpectation | [[kmp-expect-actual]] | KMP |
 | OWASP Mobile | [[mobile-security-owasp]] | Security |
 
@@ -177,6 +186,8 @@ tags:
 | ParentData (Modifier.weight) | [[android-compose-layout]] | Android |
 | Power-assert | [[kotlin-testing]] | Kotlin |
 | ProGuard / R8 | [[android-proguard-r8]] | Android |
+| Property Wrapper | [[swift-property-wrappers]] | Swift |
+| Protocol-Oriented Programming | [[swift-protocols]] | Swift |
 
 ## R
 
@@ -186,6 +197,7 @@ tags:
 | RecyclerView | [[android-recyclerview-internals]] | Android |
 | Resources API (Compose Multiplatform) | [[compose-mp-overview]] | KMP |
 | REST API | [[api-rest-deep-dive]] | Architecture |
+| Result Builder | [[swift-result-builders]] | Swift |
 | Room | [[android-room-deep-dive]] | Android |
 
 ## S
@@ -193,10 +205,13 @@ tags:
 | Концепция | Файл | Область |
 |-----------|------|---------|
 | Sharding | [[databases-replication-sharding]] | Databases |
+| Slice (ArraySlice, Substring) | [[swift-collections]] | Swift |
 | SOLID | [[solid-principles]] | Programming |
+| Specialization (специализация дженериков) | [[swift-runtime-dispatch]] | Swift |
 | SQLDelight | [[kmp-sqldelight-database]] | KMP |
 | STAR Method | [[behavioral-questions]] | Career |
 | Structured Concurrency | [[kotlin-coroutines]] | JVM/Kotlin |
+| Sum type (тип-сумма) | [[swift-enums-pattern-matching]] | Swift |
 | SwiftData | [[ios-swiftdata]] | iOS |
 | SwiftUI | [[ios-swiftui]] | iOS |
 | System Design | [[system-design-android]] | Career |
@@ -213,11 +228,13 @@ tags:
 | TLS/HTTPS | [[security-https-tls]] | Security |
 | transformLatest / -Latest операторы | [[kotlin-flow]] | Kotlin |
 | Type Erasure | [[type-erasure-reification]] | CS Foundations |
+| Typed throws | [[swift-error-handling]] | Swift |
 
 ## V
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Value semantics | [[swift-value-semantics]] | Swift |
 | Variance (ковариантность/контравариантность) | [[variance-covariance]] | CS Foundations |
 | ViewModel | [[android-viewmodel-internals]] | Android |
 
@@ -226,6 +243,7 @@ tags:
 | Концепция | Файл | Область |
 |-----------|------|---------|
 | WebSocket | [[network-realtime-protocols]] | Networking |
+| Witness table | [[swift-runtime-dispatch]] | Swift |
 | WorkManager | [[android-background-work]] | Android |
 
 ## Z

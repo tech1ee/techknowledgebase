@@ -582,7 +582,7 @@ Strategic thinking: ~1 hour (10%)
 
 ### Prerequisites
 - Опыт Senior Engineer (понимание обязанностей)
-- [[career/staff-plus-engineering]] — детали IC track
+- [[staff-plus-engineering]] — детали IC track
 
 ### Следующие шаги
 - [[transition-to-management]] — если выбрал management
@@ -591,7 +591,7 @@ Strategic thinking: ~1 hour (10%)
 
 ### Связи с другими разделами
 - difficult-conversations — нужно для обоих
-- [[career/staff-plus-engineering]] — IC track details
+- [[staff-plus-engineering]] — IC track details
 
 ---
 

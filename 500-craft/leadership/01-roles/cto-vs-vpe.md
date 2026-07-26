@@ -585,8 +585,8 @@ CTO-cofounder при росте до 100 человек всё ещё делае
 - [[scaling-engineering-org]] — масштабирование
 
 ### Связи с другими разделами
-- [[career/staff-plus-engineering]] — альтернативный IC track
-- [[communication/stakeholder-negotiation]] — работа с CEO/Board
+- [[staff-plus-engineering]] — альтернативный IC track
+- [[stakeholder-negotiation]] — работа с CEO/Board
 
 ---
 

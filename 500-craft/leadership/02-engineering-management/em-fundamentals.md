@@ -610,7 +610,7 @@ EM так занят командой, что не развивает собст
 - [[delegation]] — как отпустить контроль
 
 ### Связи с другими разделами
-- [[communication/giving-feedback]] — техники feedback
+- [[giving-feedback]] — техники feedback
 - difficult-conversations — сложные разговоры
 - [[career-moc]] — карьерное развитие
 

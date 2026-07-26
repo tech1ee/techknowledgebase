@@ -741,7 +741,7 @@ AFTER REVIEW CHECKLIST:
 - [[delegation]] — setting expectations
 
 ### Связи с другими разделами
-- [[communication/giving-feedback]] — feedback techniques
+- [[giving-feedback]] — feedback techniques
 - difficult-conversations — PIPs, termination
 
 ---

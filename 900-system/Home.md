@@ -47,6 +47,8 @@ tags:
 | Готовлюсь к интервью? | [[cs-fundamentals-overview]] → [[cs-fundamentals-moc]] |
 | Изучаю Android? | [[android-overview]] → [[android-moc]] |
 | Изучаю iOS? | [[ios-overview]] → [[ios-moc]] |
+| Изучаю язык Swift? | [[swift-overview]] → [[swift-moc]] |
+| Перехожу с Android на iOS? | [[cross-languages]] → [[swift-value-semantics]] |
 | Изучаю Kotlin Multiplatform? | [[kmp-overview]] → [[kmp-moc]] |
 | Сравниваю iOS и Android? | [[cross-platform-overview]] → [[cross-platform-moc]] |
 | Хочу понять JVM? | [[jvm-overview]] → [[jvm-moc]] |
@@ -194,6 +196,21 @@ tags:
 - [[ios-process-memory]] — ARC, retain cycles
 
 **MOC:** [[ios-moc]]
+
+---
+
+#### Swift (язык)
+> 14 материалов: типы, протоколы, семантика значений, метапрограммирование, ABI
+
+**Рекомендуемый путь:** [[swift-overview]]
+
+**Ключевые материалы:**
+- [[swift-value-semantics]] — struct vs class, copy-on-write, владение
+- [[swift-type-system]] — `some` против `any`, овеществлённые дженерики
+- [[swift-protocols]] — protocol-oriented programming и его ловушки
+- [[swift-runtime-dispatch]] — во что компилируется вызов и сколько он стоит
+
+**MOC:** [[swift-moc]]
 
 ---
 

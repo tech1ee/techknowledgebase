@@ -596,7 +596,7 @@ Edit ruthlessly:
 - [[team-culture]] — documentation culture
 
 ### Связи с другими разделами
-- [[communication/communication-styles]] — self-awareness
+- [[communication-styles]] — self-awareness
 - [[career-moc]] — self-presentation
 
 ---

@@ -682,7 +682,7 @@ FRIDAY:
 - [[building-engineering-team]] — если строишь команду
 
 ### Связи с другими разделами
-- [[communication/active-listening]] — для первых 30 дней
+- [[active-listening]] — для первых 30 дней
 - [[career-moc]] — для понимания карьерных ожиданий
 
 ---

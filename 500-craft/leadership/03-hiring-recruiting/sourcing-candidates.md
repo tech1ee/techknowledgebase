@@ -690,7 +690,7 @@ LONG-TERM
 - [[making-offers]] — после interview
 
 ### Связи с другими разделами
-- [[team-building/team-culture]] — employer brand
+- [[team-culture]] — employer brand
 - [[career-moc]] — candidate perspective
 
 ---

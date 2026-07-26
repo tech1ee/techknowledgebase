@@ -694,7 +694,7 @@ SPEED IS KEY:
 
 ### Связи с другими разделами
 - [[career/interview/negotiation]] — candidate perspective
-- [[communication/negotiation-fundamentals]] — negotiation skills
+- [[negotiation-fundamentals]] — negotiation skills
 
 ---
 

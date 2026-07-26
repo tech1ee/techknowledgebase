@@ -628,8 +628,8 @@ SOFT SKILLS:
 - [[em-fundamentals]] — если выбираешь management
 
 ### Связи с другими разделами
-- [[communication/giving-feedback]] — для code review
-- [[communication/technical-presentations]] — для design reviews
+- [[giving-feedback]] — для code review
+- [[technical-presentations]] — для design reviews
 
 ---
 

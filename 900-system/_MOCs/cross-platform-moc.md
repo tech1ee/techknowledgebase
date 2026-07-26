@@ -31,6 +31,7 @@ tags:
 ### Обзор и принятие решений
 - [[cross-platform-overview]] — философия платформ: iOS (детерминизм и контроль) vs Android (гибкость и адаптивность)
 - [[cross-decision-guide]] — руководство по выбору стека: Native vs KMP vs Flutter
+- [[cross-languages]] — Swift vs Kotlin: дерево ограничений, из которого выводятся все различия платформ
 
 ### Memory и Lifecycle
 - [[cross-memory-management]] — ARC (iOS) vs GC (Android): детерминированное vs отложенное освобождение памяти
@@ -93,4 +94,5 @@ tags:
 
 - [[android-moc]] — Android-специфичные темы: Jetpack, Compose, архитектура
 - [[ios-moc]] — iOS-специфичные темы: SwiftUI, UIKit, Swift concurrency
+- [[swift-moc]] — язык Swift подробно: типы, протоколы, семантика значений, метапрограммирование
 - [[kmp-moc]] — Kotlin Multiplatform: общий код, expect/actual, targets

@@ -688,7 +688,7 @@ SCRIPT:
 - [[hiring-engineers]] — критический навык
 
 ### Связи с другими разделами
-- [[communication/giving-feedback]] — для 1-on-1 и performance
+- [[giving-feedback]] — для 1-on-1 и performance
 - difficult-conversations — для PIP, conflicts
 
 ---

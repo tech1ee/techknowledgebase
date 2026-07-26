@@ -730,7 +730,7 @@ not rules and control."
 - [[motivation]] — intrinsic motivation через ownership
 
 ### Связи с другими разделами
-- [[communication/giving-feedback]] — feedback на delegated work
+- [[giving-feedback]] — feedback на delegated work
 - decision-making — delegation of decisions
 
 ---

@@ -18,9 +18,9 @@ modified: 2026-02-13
 reading_time: 86
 difficulty: 6
 related:
-  - [llm-fundamentals]]
+  - "[[llm-fundamentals]]"
   - "[[ai-observability-monitoring]]"
-  - "[[rag-systems]"
+  - "[[rag-advanced-techniques]]"
 sources:
   - openai.com
   - anthropic.com

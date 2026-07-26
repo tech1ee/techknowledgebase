@@ -600,8 +600,8 @@ DAYS 60-90: Deliver
 
 ### Связи с другими разделами
 - [[career/growth/staff-plus-engineering]] — альтернатива переходу
-- [[communication/giving-feedback]] — критичный навык
-- [[thinking/mental-models]] — decision making
+- [[giving-feedback]] — критичный навык
+- [[mental-models]] — decision making
 
 ---
 

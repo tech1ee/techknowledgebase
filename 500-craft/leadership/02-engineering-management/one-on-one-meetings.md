@@ -735,8 +735,8 @@ that it's the employee's meeting, not yours."
 ### Следующие шаги
 - [[performance-management]] — feedback и review
 - [[delegation]] — empowering через 1-on-1
-- [[communication/active-listening]] — навыки слушания
-- [[communication/giving-feedback]] — feedback frameworks
+- [[active-listening]] — навыки слушания
+- [[giving-feedback]] — feedback frameworks
 
 ### Связи с другими разделами
 - difficult-conversations — hard talks

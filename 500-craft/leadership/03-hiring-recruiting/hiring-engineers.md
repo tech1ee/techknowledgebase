@@ -773,7 +773,7 @@ Great credentials, poor interview
 
 ### Связи с другими разделами
 - [[career-moc]] — candidate perspective
-- [[team-building/onboarding]] — after hire
+- [[onboarding]] — after hire
 
 ---
 
