@@ -1,7 +1,7 @@
 ---
 title: "Compose Multiplatform iOS: Production-ready UI для iOS"
 created: 2026-01-03
-modified: 2026-02-13
+modified: 2026-07-26
 tags:
   - topic/jvm
   - topic/kmp
@@ -284,7 +284,7 @@ ACCESSIBILITY BRIDGE
 
 ---
 
-## Статус (январь 2026)
+## Статус
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -294,7 +294,7 @@ ACCESSIBILITY BRIDGE
 │   Status: ✅ STABLE (since May 2025, version 1.8.0)                 │
 │                                                                     │
 │   Requirements:                                                     │
-│   • Kotlin 2.1.0+ (K2 compiler required)                            │
+│   • Kotlin 2.1.0+ (K2 compiler required)  — минимум, не «текущая»   │
 │   • Compose Multiplatform 1.8.0+                                    │
 │   • Xcode 15+ (recommended: 16+)                                    │
 │   • macOS for development                                           │
@@ -999,4 +999,4 @@ Semantic tree из Compose синхронизируется с iOS accessibility
 
 ---
 
-*Проверено: 2026-01-09 | Compose Multiplatform 1.10.0, iOS Stable since 1.8.0, Kotlin 2.1.21*
+*Статус проверен: 2026-07-26 — iOS Stable с CMP 1.8.0 (май 2025). Номера текущих версий — [[versions]].*

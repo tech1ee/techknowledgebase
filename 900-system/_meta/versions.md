@@ -1,7 +1,7 @@
 ---
 title: "Версии: единый источник правды"
 created: 2026-07-25
-modified: 2026-07-25
+modified: 2026-07-26
 type: meta
 status: published
 area: system
@@ -37,8 +37,26 @@ tags:
 | Navigation 3 | артефакты `androidx.navigation3:navigation3-runtime` и `navigation3-ui` | 2026-07-25 | [Navigation 3 releases](https://developer.android.com/jetpack/androidx/releases/navigation3) |
 | Swift / Xcode | смотреть по ссылке | — | [Swift releases](https://swift.org/download/) · [Xcode release notes](https://developer.apple.com/documentation/xcode-release-notes) |
 | Ktor | смотреть по ссылке | — | [Ktor releases](https://ktor.io/docs/releases.html) |
+| Compose Multiplatform | смотреть по ссылке | — | [CMP releases](https://github.com/JetBrains/compose-multiplatform/releases) · [совместимость с Kotlin](https://kotlinlang.org/docs/multiplatform/compose-compatibility-and-versioning.html) |
+| NDK / AGP для 16 KB page size | AGP ≥ 8.5.1, NDK ≥ r28 | 2026-07-26 | [Support 16 KB page sizes](https://developer.android.com/guide/practices/page-sizes) |
 
 > Строки со «смотреть по ссылке» — это не пробел, а осознанный выбор: у этих зависимостей релизный темп такой, что зашитое сюда число протухнет быстрее, чем кто-нибудь его прочитает. Канон — страница релизов, а не эта таблица.
+
+## Статусы, а не версии
+
+Статус фичи (Experimental → Beta → Stable) живёт годами и потому пригоден для прозы — в отличие от номера версии. Держим здесь то, что перепроверено, чтобы материалы ссылались, а не дублировали:
+
+| Фича | Статус | Проверено |
+|---|---|---|
+| Compose Multiplatform iOS | ✅ Stable (с CMP 1.8.0, май 2025) | 2026-07-26 |
+| Compose Multiplatform Web | 🧪 Beta (с CMP 1.9.0, сентябрь 2025) | 2026-07-26 |
+| `expect`/`actual` classes | 🧪 Beta, нужен `-Xexpect-actual-classes` | 2026-07-26 |
+| Swift Export | 🆕 Experimental | 2026-07-26 |
+| Context parameters | ✅ Stable (Kotlin 2.4) | 2026-07-26 |
+| Power-assert | ✅ Stable (Kotlin 2.2) | 2026-07-26 |
+| `flatMapLatest` / `transformLatest` | 🧪 `@ExperimentalCoroutinesApi` | 2026-07-26 |
+| Strong skipping (Compose) | ✅ по умолчанию с Kotlin 2.0.20 | 2026-07-25 |
+| Navigation 3 | ✅ Stable (ноябрь 2025) | 2026-07-25 |
 
 ## Артефакты, в которых легко ошибиться
 

@@ -1,7 +1,7 @@
 ---
 title: "Kotlin Multiplatform: Полный гайд по кросс-платформенной разработке"
 created: 2026-01-03
-modified: 2026-01-05
+modified: 2026-07-26
 tags:
   - topic/jvm
   - topic/kmp
@@ -269,16 +269,19 @@ KMP:        Kotlin → Platform-native runtime (нативный для кажд
 
 ---
 
-## Статус технологии (январь 2026)
+## Статус технологии
 
-| Компонент | Статус | Описание |
-|-----------|--------|----------|
-| **KMP Core** | ✅ Stable | Production-ready с Kotlin 2.0+ |
-| **Kotlin 2.1.21** | ✅ Stable | K2 компилятор, 2x быстрее |
-| **Compose MP iOS** | ✅ Stable | Native scrolling, gestures |
-| **Compose MP Web** | 🧪 Beta | Kotlin/Wasm Beta |
-| **Swift Export** | 🆕 Experimental | Kotlin → Swift без Obj-C |
-| **Jetpack Libraries** | ✅ Stable | Room, DataStore, ViewModel, Paging |
+Статусы меняются медленно (годами), номера версий — быстро (недели). Поэтому здесь только статусы; актуальные номера — в [[versions]] и на страницах релизов.
+
+| Компонент | Статус | Стало таким | Описание |
+|-----------|--------|---|----------|
+| **KMP Core** | ✅ Stable | 2023 | Production-ready начиная с Kotlin 2.0 |
+| **Compose MP Android/Desktop** | ✅ Stable | 2021 | |
+| **Compose MP iOS** | ✅ Stable | май 2025, CMP 1.8.0 | Native scrolling, жесты, ProMotion |
+| **Compose MP Web** | 🧪 Beta | сен 2025, CMP 1.9.0 | Kotlin/Wasm; в Beta и по состоянию на середину 2026 |
+| **`expect class`** | 🧪 Beta | — | Требует `-Xexpect-actual-classes`; «почти стабильно», но миграция возможна |
+| **Swift Export** | 🆕 Experimental | — | Kotlin → Swift напрямую, без Obj-C-прослойки |
+| **Jetpack Libraries** | ✅ Stable | — | Room, DataStore, ViewModel, Paging |
 
 ---
 
@@ -484,7 +487,7 @@ Netflix, например, использует KMP для mobile, TV apps и ba
 
 ---
 
-*Проверено: 2026-01-09 | KMP Stable, Kotlin 2.1.21, Compose Multiplatform iOS Stable*
+*Статусы проверены: 2026-07-26 (KMP Core Stable, CMP iOS Stable, CMP Web Beta, Swift Export Experimental). Номера версий — [[versions]].*
 
 ---
 
@@ -526,9 +529,9 @@ KMP компилирует в platform-native runtime (JVM, LLVM, JS) — нет
 ?
 60-80% кода: бизнес-логика, модели данных, API-клиенты, репозитории, use cases, unit-тесты. Платформо-зависимым остаётся UI (20-40%): Compose для Android, SwiftUI для iOS, HTML/React для Web.
 
-Каков текущий статус KMP и Compose Multiplatform (январь 2026)?
+Каков статус компонентов KMP и Compose Multiplatform?
 ?
-KMP Core — Stable (с 2023). Kotlin 2.1.21 с K2 компилятором. Compose MP iOS — Stable (с мая 2025). Compose MP Web — Beta. Swift Export — Experimental. Jetpack Libraries (Room, DataStore, ViewModel) — Stable для KMP.
+KMP Core — Stable (с 2023), компилятор K2. Compose MP Android/Desktop — Stable, iOS — Stable (с мая 2025, CMP 1.8.0), Web — Beta (с сентября 2025, CMP 1.9.0). `expect class` — Beta. Swift Export — Experimental. Jetpack Libraries (Room, DataStore, ViewModel, Paging) — Stable для KMP.
 
 Как SKIE решает проблему принятия KMP iOS-разработчиками?
 ?
