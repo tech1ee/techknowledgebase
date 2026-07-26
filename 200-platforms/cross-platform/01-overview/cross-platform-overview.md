@@ -433,247 +433,135 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 
 ## Структура раздела
 
-### Визуальная карта всех 24 файлов
+### Карта зоны: 24 файла
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    CROSS-PLATFORM: 24 ФАЙЛА СРАВНЕНИЯ                       │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ╔══════════════════════════════════════════════════════════════════════╗   │
-│  ║                        ПРИОРИТЕТ 1: ФУНДАМЕНТ                         ║   │
-│  ║                         (изучить первым)                              ║   │
-│  ╠══════════════════════════════════════════════════════════════════════╣   │
-│  ║  01-memory-management.md        02-lifecycle.md                       ║   │
-│  ║  ├── ARC vs GC                  ├── ViewController vs Activity        ║   │
-│  ║  ├── retain cycles              ├── Fragment lifecycle                ║   │
-│  ║  └── weak/unowned               └── SavedInstanceState               ║   │
-│  ║                                                                       ║   │
-│  ║  03-async-concurrency.md        04-data-types.md                     ║   │
-│  ║  ├── async/await vs coroutines  ├── struct vs data class             ║   │
-│  ║  ├── Combine vs Flow            ├── enum с associated values         ║   │
-│  ║  └── actors vs mutex            └── optionals                        ║   │
-│  ╚══════════════════════════════════════════════════════════════════════╝   │
-│                                                                              │
-│  ╔══════════════════════════════════════════════════════════════════════╗   │
-│  ║                      ПРИОРИТЕТ 2: UI И АРХИТЕКТУРА                    ║   │
-│  ╠══════════════════════════════════════════════════════════════════════╣   │
-│  ║  05-declarative-ui.md           06-legacy-ui.md                      ║   │
-│  ║  ├── SwiftUI vs Compose         ├── UIKit vs Views                   ║   │
-│  ║  ├── State management           ├── XML layouts                      ║   │
-│  ║  └── Modifiers vs Modifiers     └── Storyboards                      ║   │
-│  ║                                                                       ║   │
-│  ║  07-navigation.md               08-architecture-patterns.md          ║   │
-│  ║  ├── NavigationStack            ├── MVVM variations                  ║   │
-│  ║  ├── Navigation Component       ├── MVI                              ║   │
-│  ║  └── Deep links                 └── Clean Architecture              ║   │
-│  ║                                                                       ║   │
-│  ║  09-state-management.md         10-animations.md                     ║   │
-│  ║  ├── @State/@Binding            ├── Core Animation                   ║   │
-│  ║  ├── StateFlow/MutableState     ├── Lottie integration              ║   │
-│  ║  └── Redux patterns             └── Physics-based                   ║   │
-│  ║                                                                       ║   │
-│  ║  11-accessibility.md            12-theming.md                        ║   │
-│  ║  ├── VoiceOver                  ├── Assets catalogs                  ║   │
-│  ║  ├── TalkBack                   ├── Material You                     ║   │
-│  ║  └── Dynamic Type               └── Dark mode                       ║   │
-│  ╚══════════════════════════════════════════════════════════════════════╝   │
-│                                                                              │
-│  ╔══════════════════════════════════════════════════════════════════════╗   │
-│  ║                      ПРИОРИТЕТ 3: ИНФРАСТРУКТУРА                      ║   │
-│  ╠══════════════════════════════════════════════════════════════════════╣   │
-│  ║  13-networking.md               14-database.md                       ║   │
-│  ║  ├── URLSession vs OkHttp       ├── Core Data vs Room                ║   │
-│  ║  ├── Alamofire vs Retrofit      ├── SQLite wrappers                  ║   │
-│  ║  └── Ktor                       └── SQLDelight                       ║   │
-│  ║                                                                       ║   │
-│  ║  15-dependency-injection.md     16-testing.md                        ║   │
-│  ║  ├── Manual DI                  ├── XCTest vs JUnit                  ║   │
-│  ║  ├── Swinject vs Hilt           ├── UI testing                       ║   │
-│  ║  └── Koin                       └── Mocking                         ║   │
-│  ║                                                                       ║   │
-│  ║  17-build-systems.md            18-project-structure.md              ║   │
-│  ║  ├── Xcode vs Gradle            ├── iOS targets                      ║   │
-│  ║  ├── SPM vs Maven               ├── Android modules                  ║   │
-│  ║  └── KMP Gradle                 └── KMP structure                   ║   │
-│  ║                                                                       ║   │
-│  ║  19-debugging.md                20-performance.md                    ║   │
-│  ║  ├── LLDB vs Android Studio     ├── Instruments                      ║   │
-│  ║  ├── Breakpoints                ├── Android Profiler                 ║   │
-│  ║  └── Logging                    └── Benchmarking                    ║   │
-│  ╚══════════════════════════════════════════════════════════════════════╝   │
-│                                                                              │
-│  ╔══════════════════════════════════════════════════════════════════════╗   │
-│  ║                        ПРИОРИТЕТ 4: ADVANCED                          ║   │
-│  ╠══════════════════════════════════════════════════════════════════════╣   │
-│  ║  21-platform-apis.md            22-background-processing.md          ║   │
-│  ║  ├── HealthKit/Google Fit       ├── Background App Refresh           ║   │
-│  ║  ├── ARKit/ARCore               ├── WorkManager                      ║   │
-│  ║  └── Core ML/ML Kit             └── Foreground services             ║   │
-│  ║                                                                       ║   │
-│  ║  23-app-distribution.md         24-security.md                       ║   │
-│  ║  ├── App Store/Play Store       ├── Keychain/Keystore                ║   │
-│  ║  ├── TestFlight/Internal        ├── Biometrics                       ║   │
-│  ║  └── CI/CD                      └── Certificate pinning            ║   │
-│  ╚══════════════════════════════════════════════════════════════════════╝   │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│                  ПРИОРИТЕТ 1: ФУНДАМЕНТ (читать первым)                  │
+├──────────────────────────────────────────────────────────────────────────┤
+│  cross-languages            cross-memory-management                      │
+│  ├── Swift vs Kotlin        ├── ARC vs GC                                │
+│  ├── значения vs ссылки     ├── циклы удержания                          │
+│  └── дерево ограничений     └── weak / unowned / Jetsam                  │
+│                                                                           │
+│  cross-lifecycle            cross-concurrency-modern                      │
+│  ├── ViewController vs      ├── async/await vs корутины                  │
+│  │   Activity/Fragment      ├── Combine vs Flow                           │
+│  └── process death          └── акторы vs Mutex                           │
+├──────────────────────────────────────────────────────────────────────────┤
+│                     ПРИОРИТЕТ 2: UI И АРХИТЕКТУРА                        │
+├──────────────────────────────────────────────────────────────────────────┤
+│  cross-ui-declarative       cross-ui-imperative                           │
+│  ├── SwiftUI vs Compose     ├── UIKit vs Android Views                    │
+│  └── модификаторы           └── XML, Interface Builder                    │
+│                                                                           │
+│  cross-state-management     cross-navigation                              │
+│  ├── @State vs StateFlow    ├── NavigationStack vs NavController          │
+│  └── однонаправленный поток └── deep links                                │
+│                                                                           │
+│  cross-architecture         cross-dependency-injection                    │
+│  ├── MVVM, MVI, Clean       ├── Swinject vs Hilt                          │
+│  └── границы слоёв          └── Koin в KMP                                │
+│                                                                           │
+│  cross-graphics-rendering   cross-permissions                             │
+│  ├── Core Animation vs      ├── Privacy Manifest vs                       │
+│  │   RenderThread           │   runtime permissions                       │
+│  └── композиция кадра       └── политика согласий                         │
+├──────────────────────────────────────────────────────────────────────────┤
+│                      ПРИОРИТЕТ 3: ИНФРАСТРУКТУРА                         │
+├──────────────────────────────────────────────────────────────────────────┤
+│  cross-networking           cross-data-persistence                        │
+│  ├── URLSession vs Retrofit ├── Core Data vs Room                         │
+│  └── Ktor в KMP             └── SQLDelight в KMP                          │
+│                                                                           │
+│  cross-testing              cross-build-systems                           │
+│  ├── XCTest vs JUnit        ├── Xcode vs Gradle                           │
+│  └── UI-тесты, моки         └── SPM vs Maven, KMP Gradle                  │
+│                                                                           │
+│  cross-performance-profiling  cross-background-work                       │
+│  ├── Instruments vs           ├── BackgroundTasks vs WorkManager          │
+│  │   Android Studio Profiler  └── ограничения ОС на фон                   │
+│  └── что мерить                                                           │
+│                                                                           │
+│  cross-concurrency-legacy   cross-interop                                 │
+│  ├── GCD vs Handler/Looper  ├── Swift↔ObjC vs Kotlin↔Java                 │
+│  └── наследие в живом коде  └── откуда дыры в null-safety                 │
+├──────────────────────────────────────────────────────────────────────────┤
+│                        ПРИОРИТЕТ 4: ВЫПУСК И ВЫБОР                       │
+├──────────────────────────────────────────────────────────────────────────┤
+│  cross-code-signing         cross-distribution                            │
+│  ├── provisioning profiles  ├── App Store vs Play Store                   │
+│  └── keystore               └── TestFlight, внутренние треки              │
+│                                                                           │
+│  cross-decision-guide       cross-kmp-patterns                            │
+│  ├── Native vs KMP vs       ├── expect/actual, SKIE                       │
+│  │   Flutter                └── мост в Swift                              │
+│  └── критерии выбора                                                      │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
 ## Материалы по категориям
 
-### Фундамент (4 критических файла)
+### Фундамент (4 файла, читать первыми)
 
-Эти файлы закладывают основу понимания платформ. **Изучите их первыми**.
+| Файл | Ключевые темы | Критичность |
+|---|---|---|
+| [[cross-languages]] | Swift vs Kotlin, значения против ссылок, дерево ограничений | ⭐⭐⭐ |
+| [[cross-memory-management]] | ARC vs GC, циклы удержания, weak/unowned | ⭐⭐⭐ |
+| [[cross-lifecycle]] | ViewController vs Activity, process death, восстановление | ⭐⭐⭐ |
+| [[cross-concurrency-modern]] | async/await vs корутины, Combine vs Flow | ⭐⭐⭐ |
 
-| № | Файл | Ключевые темы | Критичность |
-|---|------|---------------|-------------|
-| 01 | 01-memory-management | ARC vs GC, retain cycles, weak references | ⭐⭐⭐ Критично |
-| 02 | 02-lifecycle | ViewController vs Activity, Fragment, восстановление состояния | ⭐⭐⭐ Критично |
-| 03 | 03-async-concurrency | async/await vs coroutines, Combine vs Flow, threading | ⭐⭐⭐ Критично |
-| 04 | 04-data-types | struct vs class, enum, optionals, generics | ⭐⭐⭐ Критично |
+Четыре темы закрывают большую часть непонимания между платформами, и порядок здесь не произволен. Языки идут первыми, потому что остальные три различия из них выводятся: модель памяти определяет, что происходит при передаче объекта; жизненный цикл — кто владеет состоянием; конкурентность — как это состояние защищено.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    ПОЧЕМУ ЭТИ ФАЙЛЫ ПЕРВЫЕ?                                 │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  Память + Lifecycle + Async + Типы = 80% понимания платформы                │
-│                                                                              │
-│  Без понимания ПАМЯТИ:                                                       │
-│  ├── Будете создавать memory leaks                                          │
-│  ├── Не поймёте weak/unowned (iOS) и WeakReference (Android)                │
-│  └── KMP freeze/unfreeze будет непонятен                                    │
-│                                                                              │
-│  Без понимания LIFECYCLE:                                                    │
-│  ├── Данные будут теряться при повороте экрана                              │
-│  ├── Background tasks будут падать                                          │
-│  └── ViewModel pattern будет непонятен                                      │
-│                                                                              │
-│  Без понимания ASYNC:                                                        │
-│  ├── UI будет зависать                                                       │
-│  ├── Race conditions                                                         │
-│  └── Неправильное использование Flow/Combine                                │
-│                                                                              │
-│  Без понимания ТИПОВ:                                                        │
-│  ├── struct vs class путаница                                               │
-│  ├── Неправильное использование Optional                                    │
-│  └── Generics ограничения                                                   │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+Без понимания **языков** переход выглядит набором случайных правил: почему у структуры нельзя вызвать метод, почему протокол вдруг не кладётся в переменную, почему изменение не дошло до владельца.
+
+Без понимания **памяти** пишутся утечки, а `weak`/`unowned` заучиваются вместо понимания.
+
+Без понимания **жизненного цикла** данные теряются при повороте экрана на Android и при выгрузке по нехватке памяти на iOS — и то и другое воспроизводится редко.
+
+Без понимания **конкурентности** UI подвисает, а гонки проявляются у пользователей, а не в тестах.
 
 ### UI и архитектура (8 файлов)
 
-| № | Файл | Ключевые темы | Сложность |
-|---|------|---------------|-----------|
-| 05 | 05-declarative-ui | SwiftUI vs Compose, state, modifiers | Средняя |
-| 06 | 06-legacy-ui | UIKit vs Views, XML, Interface Builder | Средняя |
-| 07 | 07-navigation | NavigationStack, NavController, deep links | Высокая |
-| 08 | 08-architecture-patterns | MVVM, MVI, Clean Architecture | Высокая |
-| 09 | 09-state-management | @State, StateFlow, Redux patterns | Высокая |
-| 10 | 10-animations | Core Animation, Compose animations, Lottie | Средняя |
-| 11 | 11-accessibility | VoiceOver, TalkBack, Dynamic Type | Средняя |
-| 12 | 12-theming | Assets, Material You, Dark mode | Низкая |
+| Файл | Ключевые темы | Сложность |
+|---|---|---|
+| [[cross-ui-declarative]] | SwiftUI vs Compose, состояние, модификаторы | средняя |
+| [[cross-ui-imperative]] | UIKit vs Android Views, XML, Interface Builder | средняя |
+| [[cross-state-management]] | @State, StateFlow, однонаправленный поток | высокая |
+| [[cross-navigation]] | NavigationStack, NavController, deep links | высокая |
+| [[cross-architecture]] | MVVM, MVI, Clean Architecture | высокая |
+| [[cross-dependency-injection]] | Swinject vs Hilt, Koin | средняя |
+| [[cross-graphics-rendering]] | Core Animation vs RenderThread, композиция кадра | высокая |
+| [[cross-permissions]] | Privacy Manifest vs runtime permissions | средняя |
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    ПУТЬ ИЗУЧЕНИЯ UI                                         │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  Для НОВОГО проекта:                                                         │
-│  ───────────────────                                                         │
-│  05-declarative-ui → 09-state-management → 07-navigation → 08-architecture  │
-│                                                                              │
-│  Для LEGACY проекта:                                                         │
-│  ──────────────────                                                          │
-│  06-legacy-ui → 08-architecture → 05-declarative-ui (миграция)             │
-│                                                                              │
-│  Для KMP с Compose Multiplatform:                                           │
-│  ─────────────────────────────────                                           │
-│  05-declarative-ui → 09-state-management → 07-navigation                    │
-│  (фокус на Compose-часть)                                                   │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+Порядок чтения зависит от проекта. Для нового: декларативный UI → состояние → навигация → архитектура. Для legacy: императивный UI → архитектура → декларативный UI как план миграции. Для Compose Multiplatform: первые три с упором на Compose-часть.
 
 ### Инфраструктура (8 файлов)
 
-| № | Файл | Ключевые темы | Для KMP |
-|---|------|---------------|---------|
-| 13 | 13-networking | URLSession vs OkHttp, Ktor | ✅ Ktor |
-| 14 | 14-database | Core Data vs Room, SQLDelight | ✅ SQLDelight |
-| 15 | 15-dependency-injection | Swinject vs Hilt, Koin | ✅ Koin |
-| 16 | 16-testing | XCTest vs JUnit, UI tests | ✅ kotlin.test |
-| 17 | 17-build-systems | Xcode vs Gradle, SPM | ✅ Gradle KMP |
-| 18 | 18-project-structure | Targets, modules, KMP structure | ✅ KMP |
-| 19 | 19-debugging | LLDB, Android Studio, logging | ⚠️ Частично |
-| 20 | 20-performance | Instruments, Profiler, benchmarks | ⚠️ Частично |
+| Файл | Ключевые темы | Общее в KMP |
+|---|---|---|
+| [[cross-networking]] | URLSession vs Retrofit | ✅ Ktor |
+| [[cross-data-persistence]] | Core Data vs Room | ✅ SQLDelight |
+| [[cross-testing]] | XCTest vs JUnit, UI-тесты | ✅ kotlin.test |
+| [[cross-build-systems]] | Xcode vs Gradle, SPM | ✅ Gradle KMP |
+| [[cross-performance-profiling]] | Instruments vs Android Studio Profiler | ⚠️ частично |
+| [[cross-background-work]] | BackgroundTasks vs WorkManager | ⚠️ частично |
+| [[cross-concurrency-legacy]] | GCD vs Handler/Looper | ❌ платформенное |
+| [[cross-interop]] | Swift↔ObjC vs Kotlin↔Java | ❌ платформенное |
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    KMP-READY БИБЛИОТЕКИ                                     │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  Networking:                                                                 │
-│  ├── Ktor — официальная от JetBrains                                        │
-│  ├── Apollo — для GraphQL                                                   │
-│  └── expect/actual для платформенных особенностей                          │
-│                                                                              │
-│  Database:                                                                   │
-│  ├── SQLDelight — SQL-first, генерирует Kotlin                             │
-│  ├── Realm Kotlin — объектная БД                                           │
-│  └── Settings — для простого key-value                                     │
-│                                                                              │
-│  DI:                                                                         │
-│  ├── Koin — простой, популярный в KMP                                       │
-│  ├── Kodein — более мощный                                                  │
-│  └── Manual DI — для простых проектов                                       │
-│                                                                              │
-│  Testing:                                                                    │
-│  ├── kotlin.test — официальный                                              │
-│  ├── Kotest — мощный, многоплатформенный                                   │
-│  └── MockK — для mocking (JVM)                                              │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+Колонка «общее в KMP» отвечает на практический вопрос: что из этого пишется один раз, а что придётся делать дважды. Сетевой слой и база разделяются почти целиком, профилирование и фон — нет, потому что упираются в политику конкретной ОС.
 
-### Advanced (4 файла)
+### Выпуск и выбор (4 файла)
 
-| № | Файл | Ключевые темы | Когда изучать |
-|---|------|---------------|---------------|
-| 21 | 21-platform-apis | HealthKit/Fit, AR, ML | При необходимости |
-| 22 | 22-background-processing | Background refresh, WorkManager | При работе с background |
-| 23 | 23-app-distribution | App Store, Play Store, CI/CD | Перед релизом |
-| 24 | 24-security | Keychain/Keystore, biometrics | При работе с security |
+| Файл | Ключевые темы | Когда читать |
+|---|---|---|
+| [[cross-code-signing]] | provisioning profiles vs keystore | перед первой сборкой на устройство |
+| [[cross-distribution]] | App Store vs Play Store, CI/CD | перед первым релизом |
+| [[cross-decision-guide]] | Native vs KMP vs Flutter | до старта проекта |
+| [[cross-kmp-patterns]] | expect/actual, SKIE, мост в Swift | при выборе KMP |
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    КОГДА ПЕРЕХОДИТЬ К ADVANCED?                             │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  Platform APIs (21):                                                         │
-│  └── Когда нужны специфичные функции (здоровье, AR, ML)                    │
-│                                                                              │
-│  Background Processing (22):                                                 │
-│  └── Когда приложение должно работать в фоне                               │
-│  └── Синхронизация данных, push notifications                              │
-│                                                                              │
-│  App Distribution (23):                                                      │
-│  └── Перед первым релизом                                                   │
-│  └── При настройке CI/CD                                                    │
-│                                                                              │
-│  Security (24):                                                              │
-│  └── При хранении sensitive данных                                          │
-│  └── При работе с аутентификацией                                           │
-│  └── ОБЯЗАТЕЛЬНО для финансовых/медицинских приложений                     │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
 
 ## С чего начать
 
@@ -686,47 +574,47 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │                                                                              │
 │  Неделя 1: Основы                                                           │
 │  ─────────────────                                                           │
-│  01-memory-management.md                                                     │
+│  cross-memory-management                                                     │
 │  ├── Фокус: GC вместо ARC                                                   │
 │  ├── Ключевой shift: нет deinit, есть onCleared()                          │
 │  └── Практика: создай memory leak и найди его LeakCanary                   │
 │                                                                              │
-│  02-lifecycle.md                                                             │
+│  cross-lifecycle                                                             │
 │  ├── Фокус: Activity/Fragment lifecycle                                     │
 │  ├── Ключевой shift: configuration changes = пересоздание                  │
 │  └── Практика: поверни экран и сохрани состояние                           │
 │                                                                              │
 │  Неделя 2: Async и данные                                                   │
 │  ────────────────────────                                                    │
-│  03-async-concurrency.md                                                     │
+│  cross-concurrency-modern                                                     │
 │  ├── Фокус: Coroutines вместо async/await                                  │
 │  ├── Ключевой shift: suspend fun ≈ async func                              │
 │  └── Практика: перепиши URLSession код на Ktor                             │
 │                                                                              │
-│  04-data-types.md                                                            │
+│  cross-languages                                                            │
 │  ├── Фокус: нет struct, только class                                        │
 │  ├── Ключевой shift: data class ≈ struct с ограничениями                   │
 │  └── Практика: перепиши модели на Kotlin                                   │
 │                                                                              │
 │  Неделя 3: UI                                                                │
 │  ──────────                                                                  │
-│  05-declarative-ui.md                                                        │
+│  cross-ui-declarative                                                        │
 │  ├── Фокус: Compose вместо SwiftUI                                          │
 │  ├── Ключевой shift: @Composable function ≈ View struct                    │
 │  └── Практика: перепиши простой экран на Compose                           │
 │                                                                              │
 │  Неделя 4: Инфраструктура                                                   │
-│  ─────────────────────────                                                   │
-│  17-build-systems.md — Gradle вместо Xcode                                  │
-│  18-project-structure.md — модули вместо targets                            │
-│                                                                              │
+│  ─────────────────────────                                                  │
+│  cross-build-systems — Gradle вместо Xcode, модули вместо targets           │
+│  cross-code-signing — keystore вместо provisioning profiles                 │
+│                                                                             │
 │  ЛОВУШКИ ДЛЯ iOS РАЗРАБОТЧИКА:                                              │
-│  ──────────────────────────────                                              │
-│  ✗ Не полагайся на onDestroy() как на deinit                               │
+│  ──────────────────────────────                                             │
+│  ✗ Не полагайся на onDestroy() как на deinit                                │
 │  ✗ Не забывай про configuration changes                                     │
 │  ✗ Gradle медленнее — привыкни                                              │
-│  ✗ Fragments — сложно, используй Navigation Component                      │
-│                                                                              │
+│  ✗ Fragments — сложно, используй Navigation Component                       │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -739,50 +627,64 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │                                                                              │
 │  Неделя 1: Основы                                                           │
 │  ─────────────────                                                           │
-│  01-memory-management.md                                                     │
+│  cross-memory-management                                                     │
 │  ├── Фокус: ARC вместо GC                                                   │
 │  ├── Ключевой shift: weak/unowned ОБЯЗАТЕЛЬНЫ для избежания циклов        │
 │  └── Практика: создай retain cycle и найди его в Instruments               │
 │                                                                              │
-│  02-lifecycle.md                                                             │
+│  cross-lifecycle                                                             │
 │  ├── Фокус: UIViewController lifecycle                                      │
 │  ├── Ключевой shift: нет configuration changes!                            │
 │  └── Практика: deinit вызывается детерминированно                          │
 │                                                                              │
 │  Неделя 2: Async и данные                                                   │
 │  ────────────────────────                                                    │
-│  03-async-concurrency.md                                                     │
+│  cross-concurrency-modern                                                     │
 │  ├── Фокус: Swift async/await                                               │
 │  ├── Ключевой shift: async func ≈ suspend fun                              │
 │  ├── Actors для thread safety                                               │
 │  └── Практика: перепиши Retrofit код на URLSession                         │
 │                                                                              │
-│  04-data-types.md                                                            │
+│  cross-languages                                                            │
 │  ├── Фокус: struct — value type!                                            │
 │  ├── Ключевой shift: struct копируется, не ссылается                       │
 │  └── Практика: почувствуй разницу struct vs class                          │
 │                                                                              │
 │  Неделя 3: UI                                                                │
 │  ──────────                                                                  │
-│  05-declarative-ui.md                                                        │
+│  cross-ui-declarative                                                        │
 │  ├── Фокус: SwiftUI                                                         │
 │  ├── Ключевой shift: View — struct, не function                            │
 │  └── Практика: перепиши Compose экран на SwiftUI                           │
 │                                                                              │
 │  Неделя 4: Инфраструктура                                                   │
-│  ─────────────────────────                                                   │
-│  17-build-systems.md — Xcode вместо Gradle                                  │
-│  18-project-structure.md — targets вместо modules                           │
-│                                                                              │
-│  ЛОВУШКИ ДЛЯ ANDROID РАЗРАБОТЧИКА:                                          │
-│  ─────────────────────────────────                                           │
-│  ✗ ОБЯЗАТЕЛЬНО используй [weak self] в closures                            │
-│  ✗ struct ≠ data class (value type!)                                        │
-│  ✗ Xcode — один IDE, привыкни                                               │
-│  ✗ Нет xml layouts — только код или Storyboards                            │
-│                                                                              │
+│  ─────────────────────────                                                  │
+│  cross-build-systems — Xcode вместо Gradle, targets вместо модулей          │
+│  cross-code-signing — provisioning profiles вместо keystore                 │
+│                                                                             │
+│  ДАЛЬШЕ — ЯЗЫК ВГЛУБЬ (зона 200-platforms/swift/):                          │
+│  ──────────────────────────────────────────────────                         │
+│  [[swift-overview]] — карта языка, «переносится / обманывает»               │
+│  [[swift-value-semantics]] — главный водораздел, читать первым              │
+│  [[swift-protocols]] — почему протокол ≠ интерфейс                          │
+│  [[swift-type-system]] — some/any и отсутствие вариантности                 │
+│                                                                             │
+│  ЛОВУШКИ ДЛЯ ANDROID-РАЗРАБОТЧИКА:                                          │
+│  ──────────────────────────────────                                         │
+│  ✗ struct ≠ data class: присваивание копирует, мутация может не дойти       │
+│  ✗ [weak self] нужен в escaping-замыканиях, а не во всех подряд             │
+│  ✗ ?.let {} даёт вложенность — идиоматично guard let                        │
+│  ✗ Нелокального return из замыкания нет: first(where:) или for + break      │
+│  ✗ Протокол на каждый класс — привычка из Java, в Swift обычно лишняя       │
+│  ✗ Xcode — единственная IDE, альтернатив нет                                │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
+
+Пятая неделя — язык вглубь. Сравнение Swift и Kotlin на уровне парадигмы даёт
+[[cross-languages]]; дальше зона `200-platforms/swift/` разбирает язык подробно,
+и порядок там такой: [[swift-overview]] → [[swift-value-semantics]] (главный
+водораздел с Kotlin) → [[swift-type-system]] → [[swift-protocols]].
 
 ### Разработчик изучает KMP
 
@@ -805,30 +707,30 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │                                                                              │
 │  Материалы:                                                                  │
 │  ├── [[kmp-overview]] — общий обзор                                      │
-│  ├── 18-project-structure.md — структура проекта                            │
-│  └── 17-build-systems.md — Gradle для KMP                                   │
+│  ├── [[kmp-project-structure]] — структура проекта                       │
+│  └── cross-build-systems — Gradle для KMP                                   │
 │                                                                              │
 │  Неделя 2: Особенности Kotlin/Native                                        │
 │  ────────────────────────────────                                            │
-│  01-memory-management.md                                                     │
+│  cross-memory-management                                                     │
 │  ├── Фокус: новая memory model (1.7.20+)                                    │
 │  ├── @SharedImmutable, @ThreadLocal (deprecated)                            │
 │  └── Как GC работает в Kotlin/Native                                        │
 │                                                                              │
-│  03-async-concurrency.md                                                     │
+│  cross-concurrency-modern                                                     │
 │  ├── Фокус: Coroutines в KMP                                                │
 │  ├── Dispatchers на разных платформах                                       │
 │  └── Flow в shared code                                                      │
 │                                                                              │
 │  Неделя 3: Инфраструктура                                                   │
 │  ─────────────────────────                                                   │
-│  13-networking.md — Ktor                                                     │
-│  14-database.md — SQLDelight                                                 │
-│  15-dependency-injection.md — Koin                                          │
+│  cross-networking — Ktor                                                     │
+│  cross-data-persistence — SQLDelight                                                 │
+│  cross-dependency-injection — Koin                                          │
 │                                                                              │
 │  Неделя 4: UI (опционально)                                                 │
 │  ───────────────────────────                                                 │
-│  05-declarative-ui.md — Compose Multiplatform                               │
+│  cross-ui-declarative — Compose Multiplatform                               │
 │  ├── Фокус: Compose на iOS (Skia)                                           │
 │  ├── Ограничения на iOS                                                     │
 │  └── Когда использовать native UI                                           │
@@ -874,22 +776,22 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │  ДОПОЛНИТЕЛЬНЫЕ СВЯЗИ:                                                       │
 │  ─────────────────────                                                       │
 │                                                                              │
-│  [[architecture]]                                                            │
+│  [[architecture-moc]]                                                       │
 │  ├── Clean Architecture — применимо к обеим платформам                     │
 │  ├── MVVM patterns — различия в реализации                                  │
 │  └── Dependency Injection — подходы                                         │
 │                                                                              │
-│  [[networking]]                                                              │
+│  [[networking-moc]]                                                         │
 │  ├── REST API design — общее                                                │
 │  ├── GraphQL — Apollo Kotlin (KMP)                                          │
 │  └── WebSocket — платформенные особенности                                  │
 │                                                                              │
-│  [[databases]]                                                               │
+│  [[databases-moc]]                                                          │
 │  ├── SQLite fundamentals — основа для обеих платформ                       │
 │  ├── ORM patterns — Core Data vs Room vs SQLDelight                        │
 │  └── Migrations — подходы                                                   │
 │                                                                              │
-│  [[cs-fundamentals]]                                                        │
+│  [[cs-fundamentals-moc]]                                                    │
 │  ├── Memory management theory                                               │
 │  ├── Concurrency patterns                                                   │
 │  └── Data structures                                                        │
@@ -908,8 +810,8 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │  ───────────────────────────────────                                         │
 │                                                                              │
 │  Хочу понять memory management:                                              │
-│  1. [[cs-fundamentals]] → теория GC vs RC                                   │
-│  2. 01-memory-management.md → практические различия                         │
+│  1. [[cs-fundamentals-moc]] → теория GC vs RC                               │
+│  2. cross-memory-management → практические различия                         │
 │  3. [[ios-overview]] → детали ARC в Swift                                   │
 │  4. [[android-overview]] → детали GC в Android                              │
 │                                                                              │
@@ -917,17 +819,17 @@ maximize(code_reuse) subject to minimize(platform_fidelity_loss)
 │  ────────────────────────                                                    │
 │                                                                              │
 │  Нужно сделать networking:                                                   │
-│  1. 13-networking.md → сравнение подходов                                   │
+│  1. cross-networking → сравнение подходов                                   │
 │  2. [[kmp-overview]] → Ktor setup                                        │
-│  3. [[networking]] → общие паттерны                                         │
+│  3. [[kmp-ktor-networking]] → общие паттерны                                │
 │                                                                              │
 │  СЦЕНАРИЙ 3: Debugging проблемы                                             │
 │  ──────────────────────────────                                              │
 │                                                                              │
 │  Memory leak на iOS:                                                         │
-│  1. 01-memory-management.md → как найти                                     │
+│  1. cross-memory-management → как найти                                     │
 │  2. [[ios-overview]] → Instruments guide                                    │
-│  3. 19-debugging.md → общие подходы                                         │
+│  3. [[ios-debugging]] → LLDB и Memory Graph Debugger                        │
 │                                                                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
