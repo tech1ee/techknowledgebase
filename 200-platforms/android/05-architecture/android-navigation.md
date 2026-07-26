@@ -488,9 +488,9 @@ fun AppNavigation() {
 
 ## Compose Navigation Advanced (2024-2025)
 
-### Navigation 3 (Google I/O 2025, Alpha)
+### Navigation 3 (анонс Google I/O 2025, **стабильна с ноября 2025**)
 
-**Революционный подход** — полностью декларативное управление back stack:
+**Смена модели** — back stack перестал быть скрытым состоянием библиотеки и стал обычным Compose-состоянием, которым владеет разработчик:
 
 ```kotlin
 // Dependencies

@@ -1929,6 +1929,52 @@ val uiState = combine(
 }
 ```
 
+### 11. Эмиссия мутабельной коллекции (ConcurrentModificationException)
+
+Классический краш, который выглядит как «баг корутин», а на деле — утечка изменяемого состояния наружу.
+
+```kotlin
+// ОШИБКА: наружу уходит ССЫЛКА на живую коллекцию
+class CartRepository {
+    private val cart = mutableMapOf<ItemId, CartItem>()
+    private val _cartFlow = MutableStateFlow<Collection<CartItem>>(emptyList())
+    val cartFlow: StateFlow<Collection<CartItem>> = _cartFlow
+
+    fun add(item: CartItem) {
+        cart[item.id] = item
+        _cartFlow.value = cart.values      // ❌ это VIEW на map, а не копия
+    }
+}
+```
+
+`cart.values` — не снимок, а **живое представление**. Подписчик итерирует его в `LazyColumn`, параллельно приходит `add()` — и получаем `ConcurrentModificationException` в отрисовке, в стектрейсе которой нет ни слова про репозиторий. Вторая беда тише: `MutableStateFlow` сравнивает значения через `equals`, а ссылка на `values` не меняется — новые значения **не эмитятся вовсе**.
+
+```kotlin
+// ЛЕЧЕНИЕ В ОДНУ СТРОКУ: эмитить копию
+_cartFlow.value = cart.values.toList()
+```
+
+```kotlin
+// ПРАВИЛЬНО: состояние — неизменяемый снимок по определению
+class CartRepository {
+    private val _cart = MutableStateFlow<PersistentMap<ItemId, CartItem>>(persistentMapOf())
+    val cart: StateFlow<PersistentMap<ItemId, CartItem>> = _cart.asStateFlow()
+
+    fun add(item: CartItem) = _cart.update { it.put(item.id, item) }
+    fun remove(id: ItemId)  = _cart.update { it.remove(id) }
+}
+```
+
+Что даёт третий вариант помимо отсутствия краша:
+
+1. **Каждый эмит — новый объект.** Итерировать нечего мутировать: предыдущий снимок неизменен и остаётся валидным сколь угодно долго.
+2. **`update {}` атомарен.** Это CAS-цикл: `read → transform → compareAndSet → повтор при гонке`. `_cart.value = _cart.value + x` — три отдельные операции, и между ними теряется параллельная запись.
+3. **Стабильность для Compose.** `PersistentMap`/`ImmutableList` из `kotlinx.collections.immutable` компилятор Compose считает стабильными, а `Map`/`List` — нет (см. [[android-compose-performance]]).
+
+> Общее правило: **изменяемая коллекция не пересекает границу класса.** Внутри — что угодно, наружу — снимок. Копия через `toList()` закрывает краш; persistent-коллекция закрывает ещё и потерянные эмиты, и гонки, и нестабильность в Compose.
+
+**Про `ConcurrentHashMap`.** Он решает другую задачу и здесь не помогает: делает атомарными *отдельные* операции (`get`, `put`), но не составные `прочитал → изменил → записал` — для них есть `computeIfAbsent`/`merge`. И он ничего не говорит про то, что вы отдали наружу живую ссылку. В suspend-мире каноничный ответ на «защитить составную операцию» — не concurrent-коллекция, а `Mutex` или один confined-диспетчер (см. [[kotlin-coroutines]] § Разделяемое состояние).
+
 ---
 
 ## Тестирование Flow

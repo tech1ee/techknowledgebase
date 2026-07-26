@@ -18,6 +18,7 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Adaptive UI (WindowSizeClass) | [[android-compose-adaptive-layouts]] | Android |
 | ABI (Application Binary Interface) | [[abi-calling-conventions]] | CS Foundations |
 | ACID (Atomicity, Consistency, Isolation, Durability) | [[databases-transactions-acid]] | Databases |
 | Activity Lifecycle | [[android-activity-lifecycle]] | Android |
@@ -45,7 +46,7 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
-| CAP Theorem | [[architecture-distributed-systems]] | Architecture |
+| CAP Theorem | [[distributed-systems-cap-consistency]] | Architecture |
 | Caching | [[caching-strategies]] | Architecture |
 | CI/CD | [[ci-cd-pipelines]] | DevOps |
 | Circuit Breaker | [[architecture-resilience-patterns]] | Architecture |
@@ -53,10 +54,13 @@ tags:
 | Code Signing (iOS) | [[ios-code-signing]] | iOS |
 | Combine | [[ios-combine]] | iOS |
 | Compose (Jetpack) | [[android-compose-internals]] | Android |
+| CompositionLocal / LocalDensity | [[android-compose-composition-locals]] | Android |
 | Compose Multiplatform | [[compose-mp-overview]] | KMP |
+| Consensus (Paxos/Raft) | [[distributed-systems-consensus]] | Architecture |
 | Content Provider | [[android-content-provider-internals]] | Android |
 | Core Data | [[ios-core-data]] | iOS |
 | Coroutines | [[kotlin-coroutines]] | JVM/Kotlin |
+| CRDT | [[distributed-systems-quorum-conflicts]] | Architecture |
 
 ## D
 

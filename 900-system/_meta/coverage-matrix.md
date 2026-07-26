@@ -46,7 +46,7 @@ tags:
 
 ## Крупные области
 
-### Android (66 файлов)
+### Android (73 файла)
 
 | Тема | Beginner | Intermediate | Advanced | Expert |
 |------|:--------:|:------------:|:--------:|:------:|
@@ -69,6 +69,13 @@ tags:
 | Compilation Pipeline: от исходников до APK | — | — | [[android-compilation-pipeline]] | — |
 | Внутреннее устройство Jetpack Compose | — | — | — | [[android-compose-internals]] |
 | Jetpack Compose: декларативный UI | — | [[android-compose]] | — | — |
+| Адаптивный UI: размеры окна, канонические layout'ы | — | — | [[android-compose-adaptive-layouts]] | — |
+| CompositionLocals: неявные зависимости дерева | — | [[android-compose-composition-locals]] | — | — |
+| Layout в Compose: MeasurePolicy, интринсики | — | — | [[android-compose-layout]] | — |
+| Ленивые списки: SubcomposeLayout и LazyLayout | — | — | [[android-compose-lazy-layout]] | — |
+| Производительность Compose: стабильность и пропуск | — | — | [[android-compose-performance]] | — |
+| Side effects в Compose: шесть handler'ов | — | — | [[android-compose-side-effects]] | — |
+| Тестирование Compose: семантика и синхронизация | — | [[android-compose-testing]] | — | — |
 | ContentProvider Internals: межпроцессный доступ к да... | — | — | — | [[android-content-provider-internals]] |
 | Context: иерархия, ContextImpl и getSystemService по... | — | — | — | [[android-context-internals]] |
 | Kotlin Coroutines: 10 типичных ошибок в Android | — | — | [[android-coroutines-mistakes]] | — |
@@ -419,12 +426,16 @@ tags:
 
 ---
 
-### Architecture (12 файлов)
+### Architecture (16 файлов)
 
 | Тема | Beginner | Intermediate | Advanced | Expert |
 |------|:--------:|:------------:|:--------:|:------:|
 | API Design: REST, GraphQL и когда что использовать | — | [[api-design]] | — | — |
-| Distributed Systems: CAP, consistency, Saga pattern | — | [[architecture-distributed-systems]] | — | — |
+| Distributed Systems: карта темы | — | [[architecture-distributed-systems]] | — | — |
+| CAP, PACELC и модели согласованности | — | [[distributed-systems-cap-consistency]] | — | — |
+| Консенсус: FLP, Paxos, Raft, split-brain | — | — | [[distributed-systems-consensus]] | — |
+| Распределённые транзакции: 2PC и Saga | — | [[distributed-transactions-2pc-saga]] | — | — |
+| Кворумы и разрешение конфликтов: W+R>N, CRDT | — | — | [[distributed-systems-quorum-conflicts]] | — |
 | Rate Limiting: защита API от перегрузки | — | [[architecture-rate-limiting]] | — | — |
 | Resilience Patterns: Circuit Breaker, Retry, Bulkhead | — | [[architecture-resilience-patterns]] | — | — |
 | Search Systems: Elasticsearch, Full-Text Search, Rel... | — | [[architecture-search-systems]] | — | — |

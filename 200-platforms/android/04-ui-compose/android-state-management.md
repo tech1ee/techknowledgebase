@@ -576,29 +576,48 @@ val UserSaver = run {
 
 ### derivedStateOf
 
+`derivedStateOf` решает одну задачу: **вход меняется часто, выход — редко**. Он не про «дорогое вычисление» — про сокращение частоты уведомлений.
+
+```kotlin
+// ✅ ПО НАЗНАЧЕНИЮ: вход — пиксели скролла (каждый кадр), выход — Boolean (редко)
+val showScrollToTop by remember {
+    derivedStateOf { listState.firstVisibleItemIndex > 0 }
+}
+```
+
+Читатели `showScrollToTop` рекомпозируются только в момент переключения `false ↔ true`, а не на каждом кадре скролла.
+
 ```kotlin
 @Composable
-fun FilteredList(
-    items: List<Item>,
-    searchQuery: String
-) {
-    // ❌ ПЛОХО: пересчитывается при каждом recomposition
+fun FilteredList(items: List<Item>, searchQuery: String) {
+    // ❌ пересчитывается при каждой рекомпозиции
     val filteredItems = items.filter { it.name.contains(searchQuery) }
 
-    // ✅ ХОРОШО: пересчитывается только при изменении items или searchQuery
+    // ❌ РАСПРОСТРАНЁННОЕ ЗАБЛУЖДЕНИЕ: derivedStateOf здесь лишний.
+    //    Ключи remember уже инвалидируют кэш при смене items/searchQuery,
+    //    а выход меняется ровно так же часто, как вход — экономить нечего.
+    //    Остаются только накладные расходы на снапшот-объект.
     val filteredItems by remember(items, searchQuery) {
-        derivedStateOf {
-            items.filter { it.name.contains(searchQuery) }
-        }
+        derivedStateOf { items.filter { it.name.contains(searchQuery) } }
+    }
+
+    // ✅ обычная мемоизация по ключам — то, что здесь нужно
+    val filteredItems = remember(items, searchQuery) {
+        items.filter { it.name.contains(searchQuery) }
     }
 
     LazyColumn {
-        items(filteredItems) { item ->
-            ItemRow(item)
-        }
+        items(filteredItems) { item -> ItemRow(item) }
     }
 }
 ```
+
+| Инструмент | Когда | Критерий |
+|---|---|---|
+| `remember(keys)` | Дорогое вычисление, зависящее от известных ключей | Выход меняется так же часто, как вход |
+| `derivedStateOf` | Частый сигнал → редкий результат | Вход меняется **чаще**, чем выход |
+
+> ⚠️ Google отдельно документирует, что `derivedStateOf` — самый неправильно применяемый API Compose. Проверка одна: если частота изменения результата равна частоте изменения входа, `derivedStateOf` только добавляет расходы.
 
 ### produceState
 
@@ -1174,7 +1193,7 @@ class SearchViewModel(
 | **Unidirectional Data Flow** | State flows вниз (ViewModel → UI), Events вверх (UI → ViewModel). Предсказуемость, легче debugging, нет циклов. |
 | **Immutability** | State должен быть immutable (`val`, `copy()`). Мутация коллекций не триггерит updates. Новый объект = новое notification. |
 | **State Machine** | UI State = finite set of states (Loading, Success, Error). Transitions управляются events. MVI формализует это. |
-| **Memoization** | `derivedStateOf` = memoization с automatic invalidation. Пересчитывает только при изменении зависимостей. |
+| **Memoization** | Мемоизация в Compose — это `remember(keys)`: пересчёт при смене ключей. `derivedStateOf` — не мемоизация, а фильтр частоты уведомлений: пересчитывает при каждом изменении зависимости, но будит читателей, только если результат изменился. |
 | **Serialization** | SavedStateHandle сериализует state в Bundle (Parcelable/Serializable). Ограничение 1MB. Для больших данных — persistent storage. |
 | **Hot vs Cold streams** | StateFlow = Hot (всегда активен, имеет current value). Flow = Cold (выполняется при collect). SharedFlow = Hot multicast. |
 | **Backpressure** | StateFlow conflated — только последнее значение. Channel и Flow имеют buffer strategies (SUSPEND, DROP_OLDEST, DROP_LATEST). |
@@ -1263,7 +1282,7 @@ Extension для безопасного сбора Flow в Compose. Привяз
 
 Что такое derived state в Compose?
 ?
-derivedStateOf {} -- вычисляемое значение, которое обновляется только при изменении зависимостей. Аналог computed property. Снижает ненужные recomposition. Пример: derivedStateOf { list.filter { it.isActive } }.
+derivedStateOf {} -- превращает часто меняющийся сигнал в редко меняющийся результат: читатели рекомпозируются, только если результат реально изменился. Применяется, когда вход меняется ЧАЩЕ выхода. Пример: derivedStateOf { listState.firstVisibleItemIndex > 0 } — пиксели скролла на входе, Boolean на выходе. Для дорогих вычислений с той же частотой изменения нужен remember(keys), а не derivedStateOf.
 
 
 ---

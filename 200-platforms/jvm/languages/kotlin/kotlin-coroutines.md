@@ -1080,6 +1080,81 @@ suspend fun withSupervisor() {
 }
 ```
 
+## Разделяемое состояние: Mutex, а не synchronized
+
+Как только несколько корутин пишут в одну структуру, встаёт вопрос защиты. Инстинктивный ответ с JVM — `synchronized` или `ConcurrentHashMap` — в suspend-мире неверен, причём по-разному.
+
+### Почему не `synchronized`
+
+> **Критическое отличие:** `synchronized` блокирует **поток ОС**. `Mutex.withLock` приостанавливает **корутину**, освобождая поток для другой работы.
+
+```kotlin
+// ❌ поток диспетчера заблокирован на всё время блока, включая suspend-точки
+suspend fun save(item: Item) = synchronized(lock) {
+    cache[item.id] = item
+    repository.persist(item)      // suspend внутри synchronized — поток стоит и ждёт
+}
+
+// ✅ корутина приостанавливается, поток уходит выполнять другие корутины
+private val mutex = Mutex()
+
+suspend fun save(item: Item) = mutex.withLock {
+    cache[item.id] = item
+    repository.persist(item)
+}
+```
+
+Пул `Dispatchers.Default` по умолчанию размером с число ядер. Несколько корутин, заблокировавших потоки на `synchronized` вокруг suspend-вызова, останавливают весь диспетчер — при том, что «делать» в этот момент нечего, все ждут.
+
+Формально: `synchronized` — блокирующий примитив, а `suspend`-функция обязана уметь приостанавливаться, не удерживая поток. Смешение двух моделей — самый распространённый способ получить голодание пула. Подробнее про сами примитивы: [[synchronization-primitives]].
+
+### Почему не `ConcurrentHashMap`
+
+`ConcurrentHashMap` решает **другую** задачу: делает атомарными отдельные операции (`get`, `put`, `remove`). Но составная операция «прочитал → изменил → записал» атомарной не становится:
+
+```kotlin
+// ❌ между get и put вклинивается другая корутина — потерянное обновление
+val current = map[key] ?: 0
+map[key] = current + 1
+
+// ✅ атомарная составная операция из API самой коллекции
+map.merge(key, 1, Int::plus)
+map.computeIfAbsent(key) { expensiveInit() }
+```
+
+Это фундаментальное ограничение композиции (см. [[jvm-concurrent-collections]] § composability). И оно не покрывает случай, когда защитить надо не одну коллекцию, а **инвариант между несколькими полями** — там `ConcurrentHashMap` бесполезен в принципе.
+
+### Три рабочих ответа
+
+| Инструмент | Когда | Оговорка |
+|---|---|---|
+| **`Mutex`** | Нужен взаимный доступ к составной операции или инварианту | Не реентерабелен: `withLock` внутри `withLock` = deadlock |
+| **Confined-диспетчер** | Всё состояние обслуживает одна корутина | `Dispatchers.Default.limitedParallelism(1)` — не создаёт поток, а ограничивает существующий пул |
+| **`MutableStateFlow.update {}`** | Состояние — неизменяемый снимок | CAS-цикл; лямбда может выполниться повторно при гонке, поэтому обязана быть чистой |
+
+```kotlin
+// вариант 1: Mutex — защищаем инвариант между двумя полями
+private val mutex = Mutex()
+suspend fun transfer(from: Id, to: Id, amount: Int) = mutex.withLock {
+    balances[from] = balances.getValue(from) - amount
+    balances[to]   = balances.getValue(to) + amount
+}
+
+// вариант 2: confined dispatcher — сериализуем доступ без явных локов
+private val stateDispatcher = Dispatchers.Default.limitedParallelism(1)
+suspend fun mutate(block: () -> Unit) = withContext(stateDispatcher) { block() }
+
+// вариант 3: неизменяемый снимок — гонка невозможна по построению
+private val _state = MutableStateFlow(persistentMapOf<Id, Item>())
+fun add(item: Item) = _state.update { it.put(item.id, item) }
+```
+
+Порядок предпочтения на практике обратный номерам: если состояние можно выразить неизменяемым снимком — берите третий вариант, он не требует дисциплины вызывающих. `Mutex` нужен, когда снимок невыразим (внешние побочные эффекты, инвариант между несколькими источниками).
+
+> ⚠️ `Mutex` **не реентерабелен**, в отличие от `synchronized`. Вызов `withLock` из функции, уже находящейся под этим же локом, — гарантированный deadlock, а не повторный захват. Это осознанное решение авторов библиотеки: в асинхронном коде «тот же самый вызывающий» плохо определён.
+
+---
+
 ## Каналы и коммуникация
 
 ### Channel - передача данных между корутинами
