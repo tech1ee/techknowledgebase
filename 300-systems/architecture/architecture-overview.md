@@ -213,7 +213,11 @@ Coupling    ◄──────────────► Autonomy        (м
 
 | Статья | Описание |
 |--------|----------|
-| [[architecture-distributed-systems]] | CAP, consistency, Saga pattern |
+| [[architecture-distributed-systems]] | Карта темы — с чего начать |
+| [[distributed-systems-cap-consistency]] | CAP, PACELC, модели согласованности |
+| [[distributed-systems-consensus]] | FLP, Paxos, Raft, split-brain |
+| [[distributed-transactions-2pc-saga]] | 2PC, Saga, компенсации |
+| [[distributed-systems-quorum-conflicts]] | Кворумы, vector clocks, CRDT |
 | [[architecture-resilience-patterns]] | Circuit breaker, retry, bulkhead |
 | [[architecture-rate-limiting]] | Token bucket, distributed limiting |
 
