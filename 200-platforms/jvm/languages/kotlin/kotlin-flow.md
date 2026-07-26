@@ -1,7 +1,7 @@
 ---
 title: "Kotlin Flow: Реактивные потоки данных"
 created: 2025-11-25
-modified: 2026-02-13
+modified: 2026-07-26
 tags:
   - topic/jvm
   - flow
@@ -210,22 +210,48 @@ val flow4 = (1..5).asFlow()
 val empty = emptyFlow<Int>()
 ```
 
-Для интеграции с callback-based API (Firebase, Bluetooth, сенсоры) используется `channelFlow`. Он позволяет отправлять значения из callback-ов, которые вызываются из других потоков:
+#### `flow` vs `channelFlow` vs `callbackFlow`
+
+Обычный `flow { }` **последователен и context-preserving**: `emit()` можно звать только из той корутины, которая выполняет блок. Попытка эмитить из `launch` внутри блока — ошибка `IllegalStateException: Flow invariant is violated`. Это не придирка компилятора, а защита инварианта: у collector'а должен быть один поток эмиссии, иначе `flowOn` и отмена перестают быть предсказуемыми.
+
+Когда значения приходят **извне** — из callback-а SDK, из нескольких параллельных источников — нужен билдер поверх канала:
+
+| Билдер | Откуда можно слать | `awaitClose` | Когда |
+|---|---|---|---|
+| `flow { emit() }` | только из своей корутины | — | 90 % случаев: последовательное производство |
+| `channelFlow { send()/trySend() }` | из любой корутины внутри блока | опционально | конкурентное производство: несколько `launch` пишут в один поток |
+| `callbackFlow { trySend() }` | из внешнего callback-а | **обязателен** | мост к callback-based API |
+
+`callbackFlow` — это `channelFlow` с одним усилением: без `awaitClose` в конце он бросит `IllegalStateException`. Причина в том, что забытая отписка от callback-а — самая частая утечка при таком мосте, и компилятор её не поймает, а рантайм-проверка — да.
 
 ```kotlin
-fun callbackFlow(): Flow<String> = channelFlow {
-    val callback = object : Callback {
-        override fun onData(data: String) {
-            trySend(data)  // Отправка из callback
+// Мост к callback API (Firebase, Bluetooth, сенсоры): именно callbackFlow
+fun locationUpdates(): Flow<Location> = callbackFlow {
+    val callback = object : LocationCallback() {
+        override fun onLocation(loc: Location) {
+            trySend(loc)              // не suspend: безопасно из любого потока
         }
-        override fun onComplete() {
-            close()
-        }
+        override fun onError(e: Throwable) = close(e)
     }
-    registerCallback(callback)
-    awaitClose { unregisterCallback(callback) }
+    client.requestUpdates(callback)
+
+    // Вызовется при отмене collector'а ИЛИ при close().
+    // Без этой строки callbackFlow бросит IllegalStateException.
+    awaitClose { client.removeUpdates(callback) }
 }
 ```
+
+```kotlin
+// Конкурентное производство из нескольких источников: channelFlow
+fun merged(a: Flow<Int>, b: Flow<Int>): Flow<Int> = channelFlow {
+    launch { a.collect { send(it) } }   // send() — suspend, уважает backpressure
+    launch { b.collect { send(it) } }
+}
+```
+
+**Цена.** `channelFlow`/`callbackFlow` создают канал и дочерний scope — это дороже обычного `flow { }`. Не используйте их «на всякий случай»; если производство последовательное, берите `flow { }`.
+
+**`trySend` vs `send`.** `send` приостанавливается при переполнении буфера (честный backpressure), `trySend` возвращает результат и **молча теряет значение**, если буфер полон. Из callback-а доступен только `trySend` — callback не suspend. Поэтому для быстрых источников задавайте буфер явно: `callbackFlow { … }.buffer(Channel.CONFLATED)`.
 
 ### Отмена Flow
 
@@ -378,6 +404,36 @@ flow { emit(1); delay(150); emit(2); delay(150); emit(3) }
 - `flatMapConcat`: когда важен порядок, последовательная обработка
 - `flatMapMerge`: для параллельной обработки, порядок не важен
 - `flatMapLatest`: для поиска/автодополнения, нужно только последнее значение
+
+### Семейство `-Latest`: отмена вместо очереди
+
+`mapLatest`, `flatMapLatest`, `transformLatest`, `collectLatest` объединяет одно свойство: **при новом входном значении текущая обработка отменяется**. Это не «пропустить, как в `conflate`» — это `cancel()` уже запущенной работы. Разница видна, когда обработка имеет побочный эффект: `conflate` даст ему завершиться, `-Latest` оборвёт его на первой suspend-точке.
+
+| Оператор | Что делает лямбда | Отдаёт |
+|---|---|---|
+| `mapLatest` | одно значение | одно значение |
+| `flatMapLatest` | возвращает `Flow` | все элементы последнего потока |
+| `transformLatest` | зовёт `emit()` сколько нужно | 0..N значений |
+| `collectLatest` | терминальный, ничего не отдаёт | — |
+
+`transformLatest` — самый общий из четырёх: `mapLatest` и `flatMapLatest` через него выражаются, но не наоборот. Он нужен там, где на одно входное значение надо отдать **несколько** и при этом сохранить отмену:
+
+```kotlin
+// Загрузка с промежуточным состоянием: сначала Loading, потом результат.
+// При новом query предыдущая загрузка отменяется вместе с её Loading.
+queryFlow.transformLatest { query ->
+    emit(UiState.Loading)
+    delay(300)                       // debounce внутри оператора
+    emit(UiState.Content(repo.search(query)))
+}
+```
+
+Через `flatMapLatest` то же самое пришлось бы писать как `flatMapLatest { flow { emit(...); emit(...) } }` — лишняя обёртка.
+
+> [!warning] Отмена кооперативная
+> `-Latest` отменяет работу только на suspend-точках. Лямбда из плотного CPU-цикла без `delay`/`ensureActive` доработает до конца, и вы получите ровно ту очередь, от которой пытались уйти. Подробности — в [[kotlin-coroutines-cancellation]].
+
+Все четыре помечены `@ExperimentalCoroutinesApi` с 2019 года. На практике API стабилен и используется повсеместно (в том числе внутри самой библиотеки), но `@OptIn` формально нужен.
 
 ## StateFlow - состояние
 

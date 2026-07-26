@@ -1,7 +1,7 @@
 ---
 title: "Compose Layout: собственный замер, интринсики и Modifier.Node"
 created: 2026-07-25
-modified: 2026-07-25
+modified: 2026-07-26
 type: deep-dive
 status: published
 area: android
@@ -159,6 +159,69 @@ fun ChipFlow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
 ```
 
 Обратите внимание: никакого «сначала посчитаю, потом решу». Структура строк формируется **в том же цикле**, что и измерение.
+
+---
+
+## ParentData: как ребёнок разговаривает с родителем
+
+`Modifier.weight(1f)` и `Modifier.align(Alignment.CenterVertically)` выглядят как обычные модификаторы, но ведут себя странно: они существуют **только внутри** `Row`/`Column`/`Box` (это скоуп-функции `RowScope`, `ColumnScope`) и, в отличие от `padding` или `background`, ничего сами не делают. Причина в том, что это не модификаторы поведения, а **канал передачи данных вверх по одному уровню**.
+
+Измерение идёт сверху вниз: родитель даёт `Constraints`, ребёнок возвращает размер. Обратного канала нет — ребёнок не может сказать «я хочу треть свободного места», потому что «свободное место» знает только родитель. `ParentDataModifier` — это и есть обратный канал: ребёнок вешает на себя произвольный объект, а родитель читает его через `Measurable.parentData` **до** того, как вызвал `measure()`.
+
+```kotlin
+// 1) Данные, которые ребёнок передаёт наверх
+private data class WeightData(val weight: Float)
+
+// 2) Модификатор кладёт их в parentData. modifyParentData вызывается
+//    в фазе измерения, до измерения самого ребёнка.
+private class WeightModifier(val weight: Float) : ParentDataModifier {
+    override fun Density.modifyParentData(parentData: Any?) = WeightData(weight)
+}
+
+// 3) Скоуп — чтобы .myWeight() был доступен только внутри своего Layout
+@LayoutScopeMarker
+interface MyRowScope {
+    fun Modifier.myWeight(weight: Float): Modifier = this.then(WeightModifier(weight))
+}
+private object MyRowScopeInstance : MyRowScope
+
+@Composable
+fun MyRow(modifier: Modifier = Modifier, content: @Composable MyRowScope.() -> Unit) {
+    Layout(content = { MyRowScopeInstance.content() }, modifier = modifier) { measurables, constraints ->
+        // Читаем parentData ДО измерения — вот ради чего всё затевалось
+        val weights = measurables.map { (it.parentData as? WeightData)?.weight ?: 0f }
+
+        // Сначала невзвешенные — они забирают, сколько хотят
+        val plain = measurables.mapIndexed { i, m ->
+            if (weights[i] == 0f) m.measure(constraints.copy(minWidth = 0)) else null
+        }
+        val used = plain.filterNotNull().sumOf { it.width }
+
+        // Остаток делим пропорционально весам и задаём ФИКСИРОВАННУЮ ширину
+        val remaining = (constraints.maxWidth - used).coerceAtLeast(0)
+        val totalWeight = weights.sum()
+        val placeables = measurables.mapIndexed { i, m ->
+            plain[i] ?: run {
+                val w = (remaining * weights[i] / totalWeight).toInt()
+                m.measure(constraints.copy(minWidth = w, maxWidth = w))
+            }
+        }
+
+        layout(constraints.maxWidth, placeables.maxOf { it.height }) {
+            var x = 0
+            placeables.forEach { p -> p.placeRelative(x, 0); x += p.width }
+        }
+    }
+}
+```
+
+Отсюда сразу следуют две вещи, которые обычно узнают эмпирически:
+
+**Почему `weight` работает только на прямом ребёнке.** `parentData` читает тот `Layout`, который непосредственно измеряет `Measurable`. Обернули элемент в `Box` — вес прочитает `Box`, а не `Row`, и потеряет его. Это не баг, это ровно один уровень по определению.
+
+**Почему `weight(1f)` ломает `LazyColumn` внутри `Row` с `IntrinsicSize`.** Взвешенный ребёнок получает фиксированные constraints, а интринсики требуют опросить его до измерения — у ленивых списков интринсиков нет, потому что они не знают своего содержимого целиком.
+
+`@LayoutScopeMarker` — часть контракта, а не украшение: он запрещает неявно обращаться к внешнему скоупу, так что `Modifier.weight()` из `Row` физически нельзя применить внутри вложенного `Column`.
 
 ---
 

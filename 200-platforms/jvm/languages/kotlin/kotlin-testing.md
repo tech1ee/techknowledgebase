@@ -1,7 +1,7 @@
 ---
 title: "Kotlin Testing: JUnit, MockK, Kotest, Coroutines Testing"
 created: 2025-11-25
-modified: 2026-02-13
+modified: 2026-07-26
 tags:
   - topic/jvm
   - testing
@@ -288,6 +288,69 @@ class UserServiceTest {
     }
 }
 ```
+
+## Power-assert: диагностика вместо `expected true, got false`
+
+Обычный `assert(a.length == b.trim().length)` при падении сообщает ровно одно: условие ложно. Какая из двух сторон оказалась какой — приходится выяснять отладчиком или переписывать проверку на десяток мелких. Отсюда и распространённый совет «одно утверждение на тест»: он лечит не сложность теста, а бедность сообщения об ошибке.
+
+Power-assert — компиляторный плагин (часть дистрибутива Kotlin с 2.0, Stable с **2.2**), который переписывает вызов assert-функции так, чтобы сохранить **значение каждого подвыражения** и напечатать их диаграммой:
+
+```kotlin
+@Test
+fun test() {
+    val hello = "Hello"
+    val world = "World!"
+    assert(hello.length == world.substring(1, 4).length)
+}
+```
+
+```
+Assertion failed
+assert(hello.length == world.substring(1, 4).length)
+       |     |      |  |     |               |
+       |     |      |  |     |               3
+       |     |      |  |     orl
+       |     |      |  World!
+       |     |      false
+       |     5
+       Hello
+```
+
+Подключение:
+
+```kotlin
+// build.gradle.kts
+plugins {
+    kotlin("plugin.power-assert") version "2.2.0"
+}
+
+@OptIn(ExperimentalKotlinGradlePluginApi::class)
+powerAssert {
+    // По умолчанию — только kotlin.assert. Остальное перечисляем явно.
+    functions = listOf(
+        "kotlin.assert",
+        "kotlin.require",
+        "kotlin.check",
+        "kotlin.test.assertTrue",
+        "kotlin.test.assertEquals",
+    )
+    includedSourceSets = listOf("commonTest", "jvmTest")
+}
+```
+
+Инструментируется **только явно перечисленное**. Своя обёртка вроде `fun assertValid(cond: Boolean)` диаграммы не даст, пока её полное имя не попало в `functions`.
+
+| | Power-assert | Библиотеки утверждений (AssertJ, Kotest, Truth) |
+|---|---|---|
+| Что даёт | значения подвыражений при падении | читаемый DSL, доменные матчеры |
+| Цена | плагин компилятора | зависимость |
+| Конфликт | нет — работают вместе | |
+
+Одно важное ограничение на JVM: `kotlin.assert` компилируется в `assert` JVM и **выключен, если не передан `-ea`**. В Gradle это `tasks.test { jvmArgs("-ea") }` — иначе половина тестов будет молча «проходить». `require`/`check` и функции `kotlin.test` этой проблемы не имеют.
+
+**Где особенно окупается:** KMP-проекты (плагин работает на всех таргетах, в отличие от JVM-only ассерт-библиотек) и проверки на коллекциях, где нужно видеть содержимое, а не факт неравенства.
+
+---
 
 ## MockK - Moking для Kotlin
 

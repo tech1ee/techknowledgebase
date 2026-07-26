@@ -1,7 +1,7 @@
 ---
 title: "Глоссарий: алфавитный указатель концепций"
 created: 2026-02-14
-modified: 2026-02-14
+modified: 2026-07-26
 type: view
 tags:
   - type/view
@@ -10,7 +10,7 @@ tags:
 
 # Глоссарий: алфавитный указатель концепций
 
-> 75 ключевых концепций от A до Z. Каждая ссылается на файл с лучшим объяснением.
+> 110 ключевых концепций от A до Z. Каждая ссылается на файл с лучшим объяснением.
 
 ---
 
@@ -46,6 +46,7 @@ tags:
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| callbackFlow / channelFlow | [[kotlin-flow]] | Kotlin |
 | CAP Theorem | [[distributed-systems-cap-consistency]] | Architecture |
 | Caching | [[caching-strategies]] | Architecture |
 | CI/CD | [[ci-cd-pipelines]] | DevOps |
@@ -56,6 +57,7 @@ tags:
 | Compose (Jetpack) | [[android-compose-internals]] | Android |
 | CompositionLocal / LocalDensity | [[android-compose-composition-locals]] | Android |
 | Compose Multiplatform | [[compose-mp-overview]] | KMP |
+| ConcurrentModificationException | [[android-flow-guide]] | Android |
 | Consensus (Paxos/Raft) | [[distributed-systems-consensus]] | Architecture |
 | Content Provider | [[android-content-provider-internals]] | Android |
 | Core Data | [[ios-core-data]] | iOS |
@@ -82,6 +84,7 @@ tags:
 |-----------|------|---------|
 | Event-Driven Architecture | [[event-driven-architecture]] | Architecture |
 | Expect/Actual (KMP) | [[kmp-expect-actual]] | KMP |
+| Explicit API mode | [[kotlin-best-practices]] | Kotlin |
 
 ## F
 
@@ -163,12 +166,16 @@ tags:
 | OAuth 2.0 | [[auth-oauth2-oidc]] | Security |
 | Observability | [[observability]] | DevOps |
 | OKR | [[okrs-kpis]] | Leadership |
+| OptionalExpectation | [[kmp-expect-actual]] | KMP |
 | OWASP Mobile | [[mobile-security-owasp]] | Security |
 
 ## P
 
 | Концепция | Файл | Область |
 |-----------|------|---------|
+| Page size 16 KB (Android) | [[android-platform-versions]] | Android |
+| ParentData (Modifier.weight) | [[android-compose-layout]] | Android |
+| Power-assert | [[kotlin-testing]] | Kotlin |
 | ProGuard / R8 | [[android-proguard-r8]] | Android |
 
 ## R
@@ -177,6 +184,7 @@ tags:
 |-----------|------|---------|
 | Rate Limiting | [[architecture-rate-limiting]] | Architecture |
 | RecyclerView | [[android-recyclerview-internals]] | Android |
+| Resources API (Compose Multiplatform) | [[compose-mp-overview]] | KMP |
 | REST API | [[api-rest-deep-dive]] | Architecture |
 | Room | [[android-room-deep-dive]] | Android |
 
@@ -203,6 +211,7 @@ tags:
 | Terraform | [[infrastructure-as-code]] | DevOps |
 | Threat Modeling | [[threat-modeling]] | Security |
 | TLS/HTTPS | [[security-https-tls]] | Security |
+| transformLatest / -Latest операторы | [[kotlin-flow]] | Kotlin |
 | Type Erasure | [[type-erasure-reification]] | CS Foundations |
 
 ## V

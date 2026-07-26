@@ -1,7 +1,7 @@
 ---
 title: "Compose Multiplatform: Shared UI для всех платформ"
 created: 2026-01-03
-modified: 2026-01-05
+modified: 2026-07-26
 tags:
   - topic/jvm
   - topic/kmp
@@ -625,6 +625,56 @@ Text(stringResource(Res.string.items_count, itemCount))
 | Language | `values-ru/` | Локализация |
 | Theme | `drawable-dark/` | Dark mode |
 | Density | `drawable-hdpi/` | Screen density |
+
+### Ресурсы вне композиции: suspend-варианты
+
+`stringResource()` и `painterResource()` — композаблы, они читают `LocalConfiguration` и участвуют в рекомпозиции. Из ViewModel, репозитория или `WorkManager` их вызвать нельзя. Для этого есть suspend-двойники:
+
+```kotlin
+// В composable
+Text(stringResource(Res.string.welcome, userName))
+
+// Вне composable — suspend, потому что на web ресурс реально загружается по сети
+class ErrorMapper {
+    suspend fun message(e: AppError): String = when (e) {
+        is Offline -> getString(Res.string.error_offline)
+        is Server  -> getString(Res.string.error_server, e.code)
+    }
+}
+
+// Плюрализация — отдельная функция, не форматирование
+val label = getPluralString(Res.plurals.items, count, count)
+
+// Произвольные бинарные файлы: модели, JSON-сиды, звуки
+@OptIn(ExperimentalResourceApi::class)
+val bytes: ByteArray = Res.readBytes("files/model.tflite")
+```
+
+Причина, по которой они `suspend`, а не обычные функции, — Web: в браузере ресурс не лежит в APK, а запрашивается по сети. Единая сигнатура для всех таргетов вынуждает считаться с этим в общем коде.
+
+> [!warning] Не тащите ресурсы в ViewModel
+> Технически `getString` из ViewModel работает — и это соблазн, ведущий к нелокализуемому состоянию: строка, сформированная до смены языка системой, не обновится, потому что ViewModel переживает пересоздание UI. Держите в состоянии **типизированную ошибку** (`AppError.Offline`), а в строку превращайте на слое UI. Suspend-варианты нужны там, где UI нет вовсе: уведомления, экспорт файлов, фоновые задачи.
+
+### Многомодульность
+
+По умолчанию сгенерированный `Res` — `internal`, то есть виден только внутри своего модуля. Для `:core:designsystem`, чьи иконки нужны фичам, это надо снимать явно:
+
+```kotlin
+// build.gradle.kts модуля-владельца ресурсов
+compose.resources {
+    publicResClass = true                       // Res виден снаружи модуля
+    packageOfResClass = "com.example.design"    // иначе классы Res столкнутся
+    generateResClass = auto
+}
+```
+
+`packageOfResClass` обязателен при нескольких модулях с ресурсами: два `Res` в одном пакете дают конфликт имён при импорте.
+
+### Что стоит знать про поведение
+
+- **Android-превью работают** — с 1.7.0 мультиплатформенные ресурсы упаковываются в Android assets, поэтому Android Studio рендерит превью композаблов из общего кода. До 1.7.0 это было главной болью Resources API.
+- **Проверка на этапе компиляции.** `Res.string.app_name` — сгенерированное поле, а не строковый ключ. Опечатка — ошибка сборки, а не пустая строка в рантайме.
+- **Незнакомый квалификатор игнорируется** молча: `drawable-w600dp/` не является поддерживаемым квалификатором CMP, и ресурс просто не подхватится. Список квалификаторов CMP уже, чем в Android.
 
 ---
 

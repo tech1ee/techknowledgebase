@@ -1,7 +1,7 @@
 ---
 title: "expect/actual: Платформо-зависимый код в KMP"
 created: 2026-01-03
-modified: 2026-02-13
+modified: 2026-07-26
 tags:
   - topic/jvm
   - topic/kmp
@@ -459,6 +459,36 @@ actual typealias Serializable = java.io.Serializable
 // iosMain — нет serializable, создаём пустую
 actual annotation class Serializable
 ```
+
+### `@OptionalExpectation`: аннотация без обязательного actual
+
+Главное правило expect/actual — «нет actual, нет компиляции» — для аннотаций часто мешает. `@JvmStatic`, `@Parcelize`, `@Volatile` осмысленны на JVM и **бессмысленны** на Native и JS. Заглушка `actual annotation class Volatile` в каждом источнике — это шум ради удовлетворения компилятора.
+
+`@OptionalExpectation` снимает требование именно для `expect annotation class`:
+
+```kotlin
+// commonMain
+@OptIn(ExperimentalMultiplatform::class)
+@OptionalExpectation
+@Target(AnnotationTarget.PROPERTY)
+expect annotation class MyVolatile()
+
+// jvmMain — есть смысл, маппим
+actual typealias MyVolatile = kotlin.jvm.Volatile
+
+// iosMain, jsMain — actual НЕ нужен.
+// Использование @MyVolatile в общем коде просто исчезнет при компиляции под эти таргеты.
+```
+
+| | обычный `expect annotation class` | `@OptionalExpectation` |
+|---|---|---|
+| Пропущенный `actual` | ошибка компиляции | легально |
+| Что происходит на таргете без actual | — | аннотация стирается |
+| Где применимо | любые объявления | **только аннотации** |
+
+Именно так устроены `@Volatile`, `@Synchronized`, `@JvmStatic` в самом stdlib: в общем коде они есть, на Native компилируются в ничто. Это и есть критерий применимости — **аннотация-подсказка платформенному компилятору**, отсутствие которой не меняет семантику программы. Если от аннотации зависит поведение (сериализация, DI, кодогенерация), отсутствующий `actual` превратится в тихий баг на одном таргете, и обычный `expect` с обязательным actual тут честнее.
+
+Требует `@OptIn(ExperimentalMultiplatform::class)` — статус экспериментальный с 1.3 и не менялся.
 
 ---
 

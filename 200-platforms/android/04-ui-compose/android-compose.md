@@ -1,7 +1,7 @@
 ---
 title: "Jetpack Compose: декларативный UI"
 created: 2025-12-17
-modified: 2026-02-13
+modified: 2026-07-26
 type: deep-dive
 area: android
 confidence: high
@@ -34,6 +34,23 @@ Jetpack Compose — современный UI toolkit для Android, замен
 > - [[android-overview]] — базовое понимание Android-приложений
 > - [[kotlin-basics]] — Kotlin обязателен для Compose
 > - Понимание декларативного vs императивного программирования (полезно)
+
+## Разделение труда: этот файл и остальные
+
+Это **входная точка**: рабочее понимание всех частей Compose, достаточное, чтобы писать экраны. Каждая тема ниже разобрана здесь до уровня «умею применять» и продолжена в отдельном файле до уровня «понимаю механику». Если ответ здесь кажется слишком коротким — он не сокращён, он вынесен.
+
+| Тема | Здесь | Разбор механики |
+|---|---|---|
+| Состояние, `remember`, hoisting | основы + связь с ViewModel | [[android-state-management]] |
+| `derivedStateOf`, стабильность, пропуск | когда применять | [[android-compose-performance]] |
+| Что вообще наблюдает за состоянием | — | [[android-compose-snapshot-system]] |
+| Компилятор, slot table, рекомпозиция | что происходит | [[android-compose-internals]] |
+| Side effects | каталог API | [[android-compose-side-effects]] |
+| Свои `Layout`, constraints, `ParentData` | — | [[android-compose-layout]] |
+| Ленивые списки | базовое использование | [[android-compose-lazy-layout]] |
+| Неявные зависимости, `LocalDensity` | — | [[android-compose-composition-locals]] |
+| Планшеты, складные, окна | — | [[android-compose-adaptive-layouts]] |
+| Тестирование | — | [[android-compose-testing]] |
 
 ---
 
@@ -785,6 +802,8 @@ fun ScrollableList() {
 **Когда НЕ использовать:**
 - Input и output меняются с одинаковой частотой
 - Простые трансформации без фильтрации
+
+> Частая ошибка — считать `derivedStateOf` мемоизацией и оборачивать в него фильтрацию списка. Это не мемоизация: разбор с примерами обеих трактовок — в [[android-compose-performance]] и [[android-state-management]].
 
 ---
 
