@@ -32,6 +32,8 @@ difficulty: 9
 
 > **Compose Runtime** — реализация концепции **incremental computation** (Demers et al., 1981): при изменении входных данных пересчитывается только затронутая часть результата, а не весь UI. Это фундаментальная оптимизация, отличающая Compose от полного пересоздания дерева.
 
+> Этот файл — про **хранение** композиции (slot table, compiler plugin). Вторая половина рантайма — про **наблюдение** за состоянием (Snapshot/MVCC, `Recomposer`, `snapshotFlow`): [[android-compose-snapshot-system]].
+
 **Slot Table** (Gap Buffer) — структура данных для хранения composition tree, заимствованная из текстовых редакторов (Emacs, 1985). Gap Buffer обеспечивает O(1) для последовательных вставок/удалений — идеально для линейного обхода дерева composable-функций. В отличие от Virtual DOM (React), Compose не создаёт промежуточное дерево — он записывает данные напрямую в плоский массив.
 
 | Структура данных | Compose (Slot Table) | React (Virtual DOM) | SwiftUI (Attribute Graph) |

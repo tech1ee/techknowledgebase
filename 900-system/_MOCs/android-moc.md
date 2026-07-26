@@ -115,7 +115,8 @@ tags:
 | 7 | [[android-compose-adaptive-layouts]] | 7 | WindowSizeClass, канонические layout'ы, LookaheadScope |
 | 8 | [[android-compose-layout]] | 8 | Свой MeasurePolicy, интринсики, Modifier.Node |
 | 9 | [[android-compose-lazy-layout]] | 8 | SubcomposeLayout, LazyLayout, prefetch |
-| 10 | [[android-compose-internals]] | 9 | Slot Table, Compiler Plugin, три фазы изнутри |
+| 10 | [[android-compose-snapshot-system]] | 9 | Snapshot/MVCC, Recomposer, snapshotFlow |
+| 11 | [[android-compose-internals]] | 9 | Slot Table, Compiler Plugin, три фазы изнутри |
 
 ### Навигация
 - [[android-navigation]] — полный гайд: Fragment, Jetpack Navigation, Compose Navigation

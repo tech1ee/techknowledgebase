@@ -37,9 +37,13 @@ tags:
          ↓
 6c. [[kotlin-coroutines-internals]] — Как корутины работают внутри (CPS, state machine)
          ↓
+6d. [[kotlin-coroutines-cancellation]] — Кооперативная отмена, CancellationException, очистка
+         ↓
 7. [[kotlin-advanced-features]]   — Extensions, delegates, DSL
          ↓
 8. [[kotlin-type-system]]         — Generics, variance, contracts
+         ↓
+8b. [[kotlin-context-parameters]]  — Неявные зависимости, Stable в 2.4
          ↓
 9. [[kmp-overview|kotlin-multiplatform]]       — KMP, expect/actual, платформы
          ↓
@@ -68,10 +72,12 @@ tags:
 - [[kotlin-flow]] — Flow, StateFlow, SharedFlow, операторы, backpressure
 - [[kotlin-channels]] — Channel: межкорутинная коммуникация, fan-out/fan-in, select
 - [[kotlin-coroutines-internals]] — CPS, Continuation, state machine: как корутины работают внутри
+- [[kotlin-coroutines-cancellation]] — кооперативная отмена, CancellationException, NonCancellable, таймауты
 
 ### Продвинутые возможности (Advanced)
 - [[kotlin-advanced-features]] — Extension functions, operator overloading, delegates, DSL
 - [[kotlin-type-system]] — Generics, in/out variance, reified, contracts
+- [[kotlin-context-parameters]] — неявные зависимости по типу, замена context receivers
 
 ### Multiplatform (Advanced)
 - [[kmp-overview|kotlin-multiplatform]] — KMP architecture, expect/actual, targets (JVM/JS/Native/Wasm)
@@ -168,18 +174,23 @@ tags:
 | kotlin-best-practices | created | All levels |
 | kotlin-channels | created | Intermediate/Advanced |
 | kotlin-coroutines-internals | created | Advanced |
+| kotlin-coroutines-cancellation | created | Advanced |
+| kotlin-context-parameters | created | Advanced |
 
 ---
 
 ## Версии и roadmap
 
-**Текущая стабильная:** Kotlin 2.1.0 (ноябрь 2024)
 **Компилятор:** K2 (stable с версии 2.0)
-**Roadmap 2025:**
-- Kotlin/Wasm stable
-- Kotlin-to-Swift export (1st public release)
-- Compose Multiplatform для iOS stable
+
+Что доехало до stable за 2.2–2.4:
+- **context parameters** — Stable в 2.4; `context receivers` удалены. См. [[kotlin-context-parameters]]
+- Kotlin/Wasm — stable
+- Swift Export для Kotlin/Native — первые публичные релизы
+- Compose Multiplatform для iOS — Stable с CMP 1.8.0 (май 2025)
+
+> Точные номера версий держим в одном месте: `900-system/_meta/versions.md`. Здесь — только статусы фич, чтобы не расходились две правды.
 
 ---
 
-*Последнее обновление: 2025-11-25*
+*Последнее обновление: 2026-07-26*

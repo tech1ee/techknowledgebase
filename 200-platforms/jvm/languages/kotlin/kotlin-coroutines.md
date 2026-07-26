@@ -852,6 +852,9 @@ job.invokeOnCompletion { exception ->
 
 ### Отмена корутин
 
+> Здесь — рабочий минимум. Полный разбор (состояние Cancelling, `CancellationException` как канал управления, `NonCancellable`, утечки ресурсов в `withTimeout`, отмена во `Flow`): [[kotlin-coroutines-cancellation]].
+
+
 ```kotlin
 // Корутина должна кооперировать с отменой
 val job = launch {

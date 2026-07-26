@@ -80,7 +80,7 @@ status: published
 |------|--------|------------|
 | **K2 Compiler** | ✅ Kotlin 2.0+ | Улучшенный type inference, быстрее smart casts |
 | **Contracts** | ⚠️ Experimental | @OptIn(ExperimentalContracts::class) всё ещё нужен |
-| **Context Parameters** | ⚠️ Preview | KEEP-259: замена context receivers |
+| **Context Parameters** | ✅ Stable (2.4) | Заменили `context receivers` (удалены). См. [[kotlin-context-parameters]] |
 | **Value classes** | ✅ Stable | `@JvmInline value class` для type-safe wrappers |
 | **Definite assignment** | ✅ K2 | Лучший анализ инициализации val |
 
@@ -162,6 +162,8 @@ val task: Deferred<Unit> = async { doWork() }
 Третья строка — главная причина, по которой Kotlin вообще ввёл `Unit`. `void` в Java не тип, его нельзя подставить в `List<T>` или `Deferred<T>`, отсюда в Java-мире костыли вроде `Void` с обязательным `null`. В Kotlin `() -> Unit` — обычный функциональный тип наравне с `() -> String`, и generic-код не требует специального случая.
 
 > Мнемоника: `Unit` — пустая коробка (она есть, внутри ничего). `Nothing` — коробки нет и не будет.
+
+> **Смежное:** разрешение значений по типу используется не только в generics — на нём построены `context parameters` (Stable в 2.4, заменили `context receivers`): [[kotlin-context-parameters]].
 
 ### Type Erasure и Reification
 

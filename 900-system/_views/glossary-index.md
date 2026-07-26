@@ -60,6 +60,8 @@ tags:
 | Content Provider | [[android-content-provider-internals]] | Android |
 | Core Data | [[ios-core-data]] | iOS |
 | Coroutines | [[kotlin-coroutines]] | JVM/Kotlin |
+| Cancellation (корутины) | [[kotlin-coroutines-cancellation]] | JVM/Kotlin |
+| Context parameters | [[kotlin-context-parameters]] | JVM/Kotlin |
 | CRDT | [[distributed-systems-quorum-conflicts]] | Architecture |
 
 ## D

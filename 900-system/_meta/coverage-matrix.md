@@ -46,7 +46,7 @@ tags:
 
 ## Крупные области
 
-### Android (73 файла)
+### Android (74 файла)
 
 | Тема | Beginner | Intermediate | Advanced | Expert |
 |------|:--------:|:------------:|:--------:|:------:|
@@ -68,6 +68,7 @@ tags:
 | Android CI/CD: от локального билда до Play Store | — | — | [[android-ci-cd]] | — |
 | Compilation Pipeline: от исходников до APK | — | — | [[android-compilation-pipeline]] | — |
 | Внутреннее устройство Jetpack Compose | — | — | — | [[android-compose-internals]] |
+| Snapshot-система Compose: MVCC и Recomposer | — | — | — | [[android-compose-snapshot-system]] |
 | Jetpack Compose: декларативный UI | — | [[android-compose]] | — | — |
 | Адаптивный UI: размеры окна, канонические layout'ы | — | — | [[android-compose-adaptive-layouts]] | — |
 | CompositionLocals: неявные зависимости дерева | — | [[android-compose-composition-locals]] | — | — |
@@ -619,7 +620,7 @@ tags:
 
 ---
 
-### JVM (37 файлов)
+### JVM (39 файлов)
 
 | Тема | Beginner | Intermediate | Advanced | Expert |
 |------|:--------:|:------------:|:--------:|:------:|
@@ -644,6 +645,8 @@ tags:
 | Kotlin Best Practices: Идиоматичный код и оптимизация | — | [[kotlin-best-practices]] | — | — |
 | Kotlin Collections API: List, Set, Map и их операции | — | [[kotlin-collections]] | — | — |
 | Kotlin Coroutines: Асинхронное программирование | — | [[kotlin-coroutines]] | — | — |
+| Отмена корутин: кооперативность и очистка ресурсов | — | — | [[kotlin-coroutines-cancellation]] | — |
+| Context parameters: неявные зависимости | — | — | [[kotlin-context-parameters]] | — |
 | Kotlin Flow: Реактивные потоки данных | — | [[kotlin-flow]] | — | — |
 | Kotlin Functional Programming: Lambdas, Higher-Order... | — | [[kotlin-functional]] | — | — |
 | Kotlin-Java Interoperability: Интеграция с Java | — | [[kotlin-interop]] | — | — |
